@@ -1495,6 +1495,7 @@ mod tests {
                     observed_at: krometrail_core::SessionTime::ZERO,
                 },
                 SupervisorInput::ViewportOverrideApplied {
+                    native_touch_points: None,
                     target_key: info.target_key.clone(),
                     viewport: Some(
                         krometrail_core::ViewportMetrics::new(390, 844, 3.0, true, true).unwrap(),

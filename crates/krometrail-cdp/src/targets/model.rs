@@ -132,6 +132,7 @@ pub struct SupervisorTargetState {
     pub prior_to_suspension: Option<TargetLifecycle>,
     pub capture_binding: CaptureBinding,
     pub viewport_override: Option<ViewportMetrics>,
+    pub native_touch_points: Option<u64>,
     pub renderer_crashed: bool,
     pub page_sequence: PageSequence,
     pub opener_target_key: Option<String>,
@@ -348,6 +349,7 @@ pub enum SupervisorInput {
     },
     ViewportOverrideApplied {
         target_key: String,
+        native_touch_points: Option<u64>,
         viewport: Option<ViewportMetrics>,
     },
     ConnectionLost(TransportClose),

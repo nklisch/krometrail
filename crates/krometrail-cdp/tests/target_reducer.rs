@@ -474,6 +474,7 @@ fn exact_target_reconnect_restores_viewport_before_capture_resume() {
     let state = reduce(
         state,
         SupervisorInput::ViewportOverrideApplied {
+            native_touch_points: None,
             target_key: "one".into(),
             viewport: Some(metrics),
         },
@@ -542,6 +543,7 @@ fn cleared_and_new_targets_do_not_restore_an_old_viewport() {
     let state = reduce(
         state,
         SupervisorInput::ViewportOverrideApplied {
+            native_touch_points: None,
             target_key: "one".into(),
             viewport: Some(ViewportMetrics::new(800, 600, 1.0, false, false).unwrap()),
         },
@@ -551,6 +553,7 @@ fn cleared_and_new_targets_do_not_restore_an_old_viewport() {
     let state = reduce(
         state,
         SupervisorInput::ViewportOverrideApplied {
+            native_touch_points: None,
             target_key: "one".into(),
             viewport: None,
         },

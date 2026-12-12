@@ -201,6 +201,7 @@ pub fn reduce(mut state: SupervisorState, input: SupervisorInput) -> Result<Redu
         }
         SupervisorInput::ViewportOverrideApplied {
             target_key,
+            native_touch_points,
             viewport,
         } => {
             let target = state
@@ -216,6 +217,7 @@ pub fn reduce(mut state: SupervisorState, input: SupervisorInput) -> Result<Redu
                 return Err(target_error());
             }
             target.viewport_override = viewport;
+            target.native_touch_points = native_touch_points;
         }
         SupervisorInput::ConnectionLost(close) => {
             if matches!(
@@ -395,6 +397,7 @@ fn reconcile_one(
         prior_to_suspension: None,
         capture_binding: CaptureBinding::Inactive,
         viewport_override: None,
+        native_touch_points: None,
         renderer_crashed: false,
         page_sequence,
         opener_target_key: info.opener_target_key,
@@ -482,6 +485,7 @@ fn attach(
     state
         .target_key_by_session
         .insert(session.clone(), key.clone());
+    target.native_touch_points = None;
     target.target.attachment_generation = target
         .target
         .attachment_generation
@@ -840,6 +844,7 @@ fn reconcile_restored(
                 prior_to_suspension: None,
                 capture_binding: CaptureBinding::Inactive,
                 viewport_override: None,
+                native_touch_points: None,
                 renderer_crashed: false,
                 page_sequence,
                 opener_target_key: reconnected.info.opener_target_key.clone(),

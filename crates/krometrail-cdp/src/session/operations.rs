@@ -1003,6 +1003,23 @@ async fn execute_non_local_operation(
             let materialization = request.viewport.materialize();
             let requested = materialization.metrics;
             let bound = crate::control::bind_target(state, request.target)?;
+            let enabling_touch = requested.is_some_and(krometrail_core::ViewportMetrics::touch);
+            let native_touch_points = if enabling_touch
+                && !previous.is_some_and(krometrail_core::ViewportMetrics::touch)
+            {
+                cancellation
+                    .race(
+                        state.connection_generation,
+                        target_id,
+                        crate::control::viewport::read_native_touch_points(
+                            transport.as_ref(),
+                            &bound,
+                        ),
+                    )
+                    .await?
+            } else {
+                target.native_touch_points
+            };
             let started_at = page_control.session_time()?;
             let interaction_id = page_control.next_interaction_id();
             let dispatched_at = page_control.session_time()?;
@@ -1047,10 +1064,11 @@ async fn execute_non_local_operation(
                     materialization,
                 );
             }
-            let effective = match crate::control::viewport::observe_effective_viewport(
+            let effective = match crate::control::viewport::observe_viewport_after_override(
                 transport.as_ref(),
                 &bound,
                 requested,
+                native_touch_points,
             )
             .await
             {
@@ -1107,6 +1125,11 @@ async fn execute_non_local_operation(
                 SupervisorInput::ViewportOverrideApplied {
                     target_key: target_key.clone(),
                     viewport: requested,
+                    native_touch_points: if enabling_touch {
+                        native_touch_points
+                    } else {
+                        None
+                    },
                 },
                 Arc::clone(&transport),
                 shared,

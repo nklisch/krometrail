@@ -31,3 +31,10 @@ actual geometry before capture resumes.
 
 The viewport tests cover native counts zero, one and ten. Session tests exercise
 recording startup, a failed apply and failed rollback, then clear on the same tab.
+
+Cross-review identified a missed failure when a non-touch host stays in
+mobile emulation. Sample the native touch count before enabling emulation,
+keep it across mobile presets for that attachment and compare it on clear
+or a desktop override. An unavailable baseline remains unknown. Tests
+distinguish a native single point from a stuck single point on 0- and
+10-point devices. The attachment change clears any old baseline.

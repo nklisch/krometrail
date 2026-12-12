@@ -93,10 +93,36 @@ pub(crate) fn touch_emulation_params(enabled: bool) -> Value {
     }
 }
 
+// A disabled emulation restores the device. Sample it before enabling
+// touch, never infer it from an already-emulated viewport.
+pub(crate) async fn read_native_touch_points(
+    transport: &dyn CdpTransport,
+    bound: &BoundTarget,
+) -> Option<u64> {
+    let result = transport.send_raw(
+        &CommandScope::Session(bound.transport_session.clone()),
+        "Runtime.evaluate",
+        json!({"expression":"navigator.maxTouchPoints", "returnByValue":true, "throwOnSideEffect":true, "silent":true}),
+    ).await.ok()?;
+    result
+        .pointer("/result/value")
+        .or_else(|| result.pointer("/result/result/value"))
+        .and_then(Value::as_u64)
+}
+
 pub(crate) async fn observe_effective_viewport(
     transport: &dyn CdpTransport,
     bound: &BoundTarget,
     declared: Option<ViewportMetrics>,
+) -> Result<EffectiveViewport> {
+    observe_viewport_after_override(transport, bound, declared, None).await
+}
+
+pub(crate) async fn observe_viewport_after_override(
+    transport: &dyn CdpTransport,
+    bound: &BoundTarget,
+    declared: Option<ViewportMetrics>,
+    native_touch_points: Option<u64>,
 ) -> Result<EffectiveViewport> {
     let scope = CommandScope::Session(bound.transport_session.clone());
     let layout = transport
@@ -120,7 +146,33 @@ pub(crate) async fn observe_effective_viewport(
         .map_err(|error| {
             transport_error(error, ErrorCode::PageObservationFailed, bound.target_id)
         })?;
-    decode_effective_viewport(&layout, &runtime, declared, bound.target_id)
+    let effective = decode_effective_viewport(&layout, &runtime, declared, bound.target_id)?;
+    if !declared.is_some_and(ViewportMetrics::touch)
+        && let Some(expected) = native_touch_points
+    {
+        let observed = runtime
+            .pointer("/result/value/touchPoints")
+            .or_else(|| runtime.pointer("/result/result/value/touchPoints"))
+            .and_then(Value::as_u64)
+            .ok_or_else(|| malformed(bound.target_id))?;
+        validate_touch_restored(expected, observed, bound.target_id)?;
+    }
+    Ok(effective)
+}
+
+fn validate_touch_restored(
+    expected: u64,
+    observed: u64,
+    target_id: krometrail_core::TargetId,
+) -> Result<()> {
+    if observed != expected {
+        return Err(operation_error(
+            ErrorCode::TargetFailed,
+            target_id,
+            "browser did not restore the native touch capability after emulation",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn capture_geometry(effective: EffectiveViewport) -> Result<CaptureGeometry> {
@@ -456,6 +508,16 @@ mod tests {
                 touch: true,
             }
         );
+    }
+
+    #[test]
+    fn clearing_mobile_touch_requires_the_original_device_capability() {
+        for native in [0, 1, 10] {
+            validate_touch_restored(native, native, target()).unwrap();
+        }
+        for native in [0, 10] {
+            assert!(validate_touch_restored(native, 1, target()).is_err());
+        }
     }
 
     #[test]
