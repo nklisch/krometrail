@@ -29,3 +29,11 @@ One NCU run exceeded the 15-second endpoint timeout while other jobs were
 running. The default readiness budget is now 20 seconds. Custom timeouts are
 unchanged. The opt-in NCU test verified the desktop's own DevToolsActivePort
 and deletion of its private Chromium profile on shutdown.
+
+Cross-review found that each launch paid for a separate Chrome probe and
+that fallback was invisible. The system launcher reuses the latest result
+for the same executable for one minute, including a negative result. Start
+and status now report effective_display in every detail tier. An attachment
+has no managed launch mode. The tests cover cache expiry, executable changes
+and display ownership. Headless launches request a 1440 by 900 window and
+NCU launches request maximization. The browser keeps its own user agent.

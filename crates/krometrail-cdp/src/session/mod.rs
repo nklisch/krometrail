@@ -345,6 +345,7 @@ impl BrowserConnector for ProductionBrowserConnector {
                     tracing::debug!(error = ?error, "browser session setup failed");
                     session_setup_error(error)
                 })?;
+            let effective_display = launched.as_ref().map(|chrome| chrome.effective_display);
             let (profile, process, profile_lease) = if let Some(launched) = launched.take() {
                 let (_endpoint, profile_lease, process) = launched.into_parts();
                 (
@@ -500,6 +501,7 @@ impl BrowserConnector for ProductionBrowserConnector {
                 browser_event_support: Mutex::new(connection.browser_event_support),
                 ownership,
                 profile,
+                effective_display,
                 state: Mutex::new(state.clone()),
                 subscribers,
                 command_tx,
@@ -655,6 +657,7 @@ pub(crate) struct SessionShared {
     browser_event_support: Mutex<crate::compatibility::BrowserEventSupport>,
     ownership: BrowserOwnership,
     profile: ProfileRef,
+    effective_display: Option<krometrail_core::BrowserDisplay>,
     state: Mutex<SupervisorState>,
     subscribers: Arc<SubscriberRegistry>,
     command_tx: mpsc::Sender<SupervisorCommand>,
@@ -784,6 +787,7 @@ impl BrowserSessionPort for ProductionSession {
         let session_id = self.shared.session_id;
         let ownership = self.shared.ownership;
         let profile = self.shared.profile.clone();
+        let effective_display = self.shared.effective_display;
         let capture = self.shared.capture.clone();
         let every_nth_frame = self.shared.every_nth_frame;
         Box::pin(async move {
@@ -796,7 +800,7 @@ impl BrowserSessionPort for ProductionSession {
                     krometrail_core::DiskBudgetBytes::default(),
                 ),
             };
-            BrowserStatus::new(
+            let mut status = BrowserStatus::new(
                 session_id,
                 session_state,
                 ownership,
@@ -807,7 +811,9 @@ impl BrowserSessionPort for ProductionSession {
                 capture_statuses,
                 retention,
                 every_nth_frame,
-            )
+            )?;
+            status.effective_display = effective_display;
+            Ok(status)
         })
     }
 
@@ -1335,6 +1341,7 @@ mod tests {
             compatibility: compatibility.clone(),
             ownership: BrowserOwnership::Managed,
             profile: ProfileRef::External,
+            effective_display: None,
             state: Mutex::new(SupervisorState::new(compatibility.clone())),
             subscribers: Arc::new(SubscriberRegistry::new(4)),
             command_tx,
@@ -2558,6 +2565,7 @@ mod tests {
             browser_event_support: Mutex::new(crate::BrowserEventSupport::default()),
             ownership: BrowserOwnership::Attached,
             profile: ProfileRef::External,
+            effective_display: None,
             state: Mutex::new(state.clone()),
             subscribers: Arc::new(SubscriberRegistry::new(8)),
             command_tx,

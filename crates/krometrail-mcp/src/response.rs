@@ -170,6 +170,7 @@ pub(crate) struct ConciseBrowserStatus {
     pub state: BrowserSessionState,
     pub ownership: BrowserOwnership,
     pub profile: ProfileRef,
+    pub effective_display: Option<krometrail_core::BrowserDisplay>,
     pub selected_target_id: Option<TargetId>,
     pub page_count: u32,
     /// Pages holding an open dialog. A dialog blocks that page's renderer, so a status call
@@ -746,6 +747,7 @@ pub(crate) fn map_browser_status(
                 state: status.state,
                 ownership: status.ownership,
                 profile: status.profile,
+                effective_display: status.effective_display,
                 selected_target_id: status.selected_target_id,
                 page_count,
                 open_dialogs: status

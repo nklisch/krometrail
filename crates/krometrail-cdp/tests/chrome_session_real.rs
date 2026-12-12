@@ -281,6 +281,10 @@ async fn opt_in_ncu_receipt_owns_a_private_profile_until_shutdown() {
         ..LaunchBrowser::new(ManagedProfile::Temporary)
     };
     let mut launched = launcher.launch_owned(&request).await.unwrap();
+    assert_eq!(
+        launched.effective_display,
+        krometrail_core::BrowserDisplay::Ncu
+    );
     let profile = launched.profile.path().to_owned();
     assert!(profile.ends_with("chromium"));
     assert!(profile.join("DevToolsActivePort").is_file());

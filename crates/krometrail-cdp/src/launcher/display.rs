@@ -33,7 +33,7 @@ pub(super) fn command(executable: &Path, display: BrowserDisplay) -> Command {
         display,
         BrowserDisplay::HeadlessGpu | BrowserDisplay::Headless
     ) {
-        command.arg("--headless=new");
+        command.args(["--headless=new", "--window-size=1440,900"]);
         if cfg!(target_os = "linux") && display == BrowserDisplay::HeadlessGpu {
             command.arg("--use-angle=vulkan");
         }
@@ -65,22 +65,41 @@ async fn webgl_available(executable: &Path, root: &Path) -> Option<bool> {
     )
 }
 
-pub(super) async fn resolve(
-    display: BrowserDisplay,
-    executable: &Path,
-    root: &Path,
-) -> BrowserDisplay {
-    if cfg!(target_os = "linux")
-        && display == BrowserDisplay::HeadlessGpu
-        && webgl_available(executable, root).await != Some(true)
-    {
-        tracing::warn!(
-            event = "browser.gpu.unavailable",
-            "WebGL probe failed, using standard headless Chrome"
-        );
-        BrowserDisplay::Headless
-    } else {
-        display
+// Coalesce simultaneous launches and avoid a second browser on every start.
+// Keep just the most recent executable, and retry after transient GPU failures.
+#[derive(Default)]
+pub(super) struct DisplayProbe {
+    recent: tokio::sync::Mutex<Option<(PathBuf, Instant, BrowserDisplay)>>,
+}
+
+impl DisplayProbe {
+    pub(super) async fn resolve(
+        &self,
+        display: BrowserDisplay,
+        executable: &Path,
+        root: &Path,
+    ) -> BrowserDisplay {
+        if !cfg!(target_os = "linux") || display != BrowserDisplay::HeadlessGpu {
+            return display;
+        }
+        let mut recent = self.recent.lock().await;
+        if let Some((path, checked, resolved)) = recent.as_ref()
+            && path == executable
+            && checked.elapsed() < Duration::from_secs(60)
+        {
+            return *resolved;
+        }
+        let resolved = if webgl_available(executable, root).await == Some(true) {
+            display
+        } else {
+            tracing::warn!(
+                event = "browser.gpu.unavailable",
+                "WebGL probe failed, using standard headless Chrome"
+            );
+            BrowserDisplay::Headless
+        };
+        *recent = Some((executable.to_owned(), Instant::now(), resolved));
+        resolved
     }
 }
 
@@ -118,6 +137,7 @@ impl NcuDesktop {
             .args(["desktop", "launch", id, "--automation", "--cwd", "/", "--"])
             .arg(executable)
             .args([
+                "--start-maximized",
                 "--remote-debugging-address=127.0.0.1",
                 "--remote-debugging-port=0",
                 initial_url,
@@ -208,6 +228,10 @@ mod tests {
                 mode == BrowserDisplay::Virtual
             );
             assert!(!args.iter().any(|arg| *arg == "--disable-gpu"));
+            assert_eq!(
+                args.iter().any(|arg| *arg == "--window-size=1440,900"),
+                matches!(mode, BrowserDisplay::HeadlessGpu | BrowserDisplay::Headless)
+            );
         }
     }
 
@@ -216,14 +240,41 @@ mod tests {
     async fn failed_gpu_probe_stays_headless_and_releases_temporary_state() {
         let root = tempfile::tempdir().unwrap();
         assert_eq!(
-            resolve(
-                BrowserDisplay::HeadlessGpu,
-                Path::new("/bin/false"),
-                root.path()
-            )
-            .await,
+            DisplayProbe::default()
+                .resolve(
+                    BrowserDisplay::HeadlessGpu,
+                    Path::new("/bin/false"),
+                    root.path()
+                )
+                .await,
             BrowserDisplay::Headless
         );
         assert_eq!(fs::read_dir(root.path().join("tmp")).unwrap().count(), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn gpu_probe_reuses_only_a_fresh_answer_for_the_same_executable() {
+        let root = tempfile::tempdir().unwrap();
+        let executable = Path::new("/bin/false");
+        let probe = DisplayProbe::default();
+        let good = BrowserDisplay::HeadlessGpu;
+        *probe.recent.lock().await = Some((executable.to_owned(), Instant::now(), good));
+        assert_eq!(probe.resolve(good, executable, root.path()).await, good);
+        assert_eq!(
+            probe
+                .resolve(good, Path::new("/bin/true"), root.path())
+                .await,
+            BrowserDisplay::Headless
+        );
+        *probe.recent.lock().await = Some((
+            executable.to_owned(),
+            Instant::now() - Duration::from_secs(61),
+            good,
+        ));
+        assert_eq!(
+            probe.resolve(good, executable, root.path()).await,
+            BrowserDisplay::Headless
+        );
     }
 }

@@ -101,6 +101,7 @@ impl LaunchError {
 /// before dropping the profile lease; field declaration order must not be able to reverse that
 /// safety rule during a future refactor.
 pub struct LaunchedChrome {
+    pub effective_display: BrowserDisplay,
     pub endpoint: LocalCdpEndpoint,
     pub profile: ProfileLease,
     pub process: ManagedChromeProcess,
@@ -117,6 +118,7 @@ impl LaunchedChrome {
         process: ManagedChromeProcess,
     ) -> Self {
         Self {
+            effective_display: BrowserDisplay::default(),
             endpoint,
             profile,
             process,
@@ -180,11 +182,15 @@ impl Drop for LaunchedChrome {
 
 pub struct SystemChromeLauncher {
     config: LauncherConfig,
+    display_probe: display::DisplayProbe,
 }
 
 impl SystemChromeLauncher {
     pub fn new(config: LauncherConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            display_probe: display::DisplayProbe::default(),
+        }
     }
 
     pub fn config(&self) -> &LauncherConfig {
@@ -229,11 +235,13 @@ impl SystemChromeLauncher {
         request
             .validate()
             .map_err(|_| LaunchError::InvalidProfile)?;
-        let (profile, mut process) = if request.display == BrowserDisplay::Ncu {
+        let (profile, mut process, effective_display) = if request.display == BrowserDisplay::Ncu {
             let url = initial_browser_url(request).to_owned();
-            tokio::task::spawn_blocking(move || display::NcuDesktop::launch(&executable, &url))
-                .await
-                .map_err(|_| LaunchError::NcuUnavailable)??
+            let (profile, process) =
+                tokio::task::spawn_blocking(move || display::NcuDesktop::launch(&executable, &url))
+                    .await
+                    .map_err(|_| LaunchError::NcuUnavailable)??;
+            (profile, process, BrowserDisplay::Ncu)
         } else {
             let profile = match ProfileLease::acquire(&self.config.profile_root, &request.profile) {
                 Ok(profile) => profile,
@@ -246,8 +254,10 @@ impl SystemChromeLauncher {
             // the child-published handoff, so there is no free-port bind/drop window for another
             // local process to claim.
             remove_devtools_active_port(profile.path());
-            let mode =
-                display::resolve(request.display, &executable, &self.config.profile_root).await;
+            let mode = self
+                .display_probe
+                .resolve(request.display, &executable, &self.config.profile_root)
+                .await;
             let mut command = display::command(&executable, mode);
             command
                 .arg("--remote-debugging-address=127.0.0.1")
@@ -271,7 +281,7 @@ impl SystemChromeLauncher {
                     });
                 }
             };
-            (profile, process)
+            (profile, process, mode)
         };
         tracing::info!(
             event = "browser.launch.started",
@@ -315,6 +325,7 @@ impl SystemChromeLauncher {
             elapsed_ms = started.elapsed().as_millis() as u64,
         );
         Ok(LaunchedChrome {
+            effective_display,
             endpoint,
             profile,
             process,

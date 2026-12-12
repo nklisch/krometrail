@@ -98,6 +98,7 @@ pub struct BrowserStatus {
     pub state: BrowserSessionState,
     pub ownership: BrowserOwnership,
     pub profile: ProfileRef,
+    pub effective_display: Option<crate::BrowserDisplay>,
     pub compatibility: BrowserCompatibility,
     pub selected_target_id: Option<TargetId>,
     pub pages: Vec<PageStatus>,
@@ -112,6 +113,7 @@ struct BrowserStatusWire {
     state: BrowserSessionState,
     ownership: BrowserOwnership,
     profile: ProfileRef,
+    effective_display: Option<crate::BrowserDisplay>,
     compatibility: BrowserCompatibility,
     selected_target_id: Option<TargetId>,
     pages: Vec<PageStatus>,
@@ -158,6 +160,7 @@ impl BrowserStatus {
             state,
             ownership,
             profile,
+            effective_display: None,
             compatibility,
             selected_target_id,
             pages,
@@ -175,7 +178,7 @@ impl BrowserStatus {
 impl<'de> Deserialize<'de> for BrowserStatus {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
         deserialize_validated(d, |w: BrowserStatusWire| {
-            Self::new(
+            let mut status = Self::new(
                 w.session_id,
                 w.state,
                 w.ownership,
@@ -186,7 +189,12 @@ impl<'de> Deserialize<'de> for BrowserStatus {
                 w.capture,
                 w.retention,
                 w.every_nth_frame,
-            )
+            )?;
+            if status.ownership == BrowserOwnership::Attached && w.effective_display.is_some() {
+                return Err(invalid("attached browsers have no managed display"));
+            }
+            status.effective_display = w.effective_display;
+            Ok(status)
         })
     }
 }
@@ -586,6 +594,9 @@ mod tests {
             status
         );
         let mut value = serde_json::to_value(status).unwrap();
+        value["effective_display"] = serde_json::json!("headless");
+        assert!(serde_json::from_value::<BrowserStatus>(value.clone()).is_err());
+        value["effective_display"] = serde_json::Value::Null;
         value["selected_target_id"] = serde_json::json!(id(1));
         assert!(serde_json::from_value::<BrowserStatus>(value).is_err());
     }

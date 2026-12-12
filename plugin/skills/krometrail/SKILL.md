@@ -82,8 +82,8 @@ observation or retained-capture health. State those limits instead of treating t
 
 | `display` | What it is | Choose it when |
 | --- | --- | --- |
-| `headless_gpu` (default) | Headless Chrome with WebGL on the real GPU. If a start-up probe finds the GPU will not start, it falls back to `headless`. The reply does not say which it used: when the GPU matters, check on a page. | Almost always. |
-| `headless` | Headless Chrome with software WebGL. | The GPU must be left alone. |
+| `headless_gpu` (default) | Headless Chrome requesting GPU acceleration. A failed Linux WebGL probe selects `headless`. The server reuses the last check for up to one minute. Start and status report `effective_display`. Check the page renderer when the actual GPU matters. | Almost always. |
+| `headless` | Standard headless Chrome with browser-selected graphics. | Use the default graphics path without a GPU probe. |
 | `ncu` | A real headed Chrome in a private native-computer-use desktop that Krometrail creates and removes. Temporary profile by default. | The task needs a real window: native dialogs, a file chooser, browser chrome, OS-level input. |
 | `virtual` | A real headed Chrome on an invisible display (needs `gamescope`). | A headed browser without NCU. |
 | `desktop` | A visible window on the user's own screen. | Only when the user asks to watch. |
