@@ -45,6 +45,7 @@ pub fn reduce(mut state: SupervisorState, input: SupervisorInput) -> Result<Redu
                 | SupervisorInput::UnsolicitedAttached { .. }
                 | SupervisorInput::TargetAttachFailed { .. }
                 | SupervisorInput::Detached { .. }
+                | SupervisorInput::RendererStateChanged { .. }
                 | SupervisorInput::TargetDestroyed { .. }
                 | SupervisorInput::VisibilityChanged { .. }
                 | SupervisorInput::CaptureVisibilityChanged { .. }
@@ -135,6 +136,16 @@ pub fn reduce(mut state: SupervisorState, input: SupervisorInput) -> Result<Redu
         SupervisorInput::Detached { session, reason: _ } => {
             remove_pending_session(&mut state, &session);
             detach_failed(&mut state, session, &mut effects)?
+        }
+        SupervisorInput::RendererStateChanged {
+            target_key,
+            crashed,
+        } => {
+            if let Some(target) = state.targets_by_key.get_mut(&target_key)
+                && target.target.lifecycle == TargetLifecycle::Attached
+            {
+                target.renderer_crashed = crashed;
+            }
         }
         SupervisorInput::TargetDestroyed { target_key } => {
             if let Some(session) = remove_pending_key(&mut state, &target_key) {
@@ -384,6 +395,7 @@ fn reconcile_one(
         prior_to_suspension: None,
         capture_binding: CaptureBinding::Inactive,
         viewport_override: None,
+        renderer_crashed: false,
         page_sequence,
         opener_target_key: info.opener_target_key,
         opener_target_id,
@@ -828,6 +840,7 @@ fn reconcile_restored(
                 prior_to_suspension: None,
                 capture_binding: CaptureBinding::Inactive,
                 viewport_override: None,
+                renderer_crashed: false,
                 page_sequence,
                 opener_target_key: reconnected.info.opener_target_key.clone(),
                 opener_target_id,

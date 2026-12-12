@@ -132,6 +132,7 @@ pub struct SupervisorTargetState {
     pub prior_to_suspension: Option<TargetLifecycle>,
     pub capture_binding: CaptureBinding,
     pub viewport_override: Option<ViewportMetrics>,
+    pub renderer_crashed: bool,
     pub page_sequence: PageSequence,
     pub opener_target_key: Option<String>,
     pub opener_target_id: Option<TargetId>,
@@ -318,6 +319,10 @@ pub enum SupervisorInput {
     Detached {
         session: TransportSessionId,
         reason: Option<String>,
+    },
+    RendererStateChanged {
+        target_key: String,
+        crashed: bool,
     },
     TargetDestroyed {
         target_key: String,

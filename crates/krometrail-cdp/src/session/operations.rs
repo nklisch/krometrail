@@ -576,6 +576,38 @@ async fn execute_non_local_operation(
     cancellation: &OperationCancellation,
     context: OperationExecutionContext,
 ) -> Result<BrowserOperationResult> {
+    if let krometrail_core::BrowserOperationScope::Page(selection) = request.scope()
+        && let Ok(target) = state.resolve_selection(selection)
+        && target.renderer_crashed
+    {
+        if let BrowserOperationRequest::ReloadPage(reload) = &request {
+            return revive_crashed_page(
+                page_control,
+                state,
+                transport,
+                shared,
+                reload,
+                cancellation,
+            )
+            .await;
+        }
+        if !matches!(
+            request,
+            BrowserOperationRequest::ClosePage(_)
+                | BrowserOperationRequest::SelectPage(_)
+                | BrowserOperationRequest::ActivatePage(_)
+        ) {
+            return Err(operation_error(
+                ErrorCode::TargetFailed,
+                target.target.target.id(),
+                "page renderer crashed",
+            )
+            .with_retry(RetryAdvice::AfterRecovery)
+            .with_recovery(
+                NonEmptyText::new("Call reload_page on this tab to start a new renderer.").unwrap(),
+            ));
+        }
+    }
     if request.kind().is_interaction() {
         let interaction_id = page_control.next_interaction_id();
         let target_id = match request.scope() {
@@ -920,6 +952,35 @@ async fn execute_non_local_operation(
                 .await
         }
         BrowserOperationRequest::ReloadPage(request) => {
+            let bound = crate::control::bind_target(state, request.target)?;
+            // A crashed renderer can remain hung before Chrome publishes
+            // Target.targetCrashed. Detect that before dispatching any reload.
+            let probe = transport.send_raw(
+                &CommandScope::Session(bound.transport_session),
+                "Runtime.getHeapUsage",
+                serde_json::json!({}),
+            );
+            if matches!(
+                cancellation
+                    .race(state.connection_generation, bound.target_id, probe)
+                    .await?,
+                Err(TransportError::Timeout)
+            ) && shared
+                .browser_events
+                .open_dialog_state(bound.target_id)
+                .dialog_type()
+                .is_none()
+            {
+                return revive_crashed_page(
+                    page_control,
+                    state,
+                    transport,
+                    shared,
+                    &request,
+                    cancellation,
+                )
+                .await;
+            }
             page_control
                 .reload(transport.as_ref(), state, request, cancellation)
                 .await
@@ -1221,6 +1282,166 @@ async fn execute_non_local_operation(
                 .await
         }
     }
+}
+
+// Chrome can keep the failed process alive and route a same-site reload
+// straight back to it. Navigate through an empty document to obtain a fresh
+// renderer, only on a confirmed diagnostic crash or hang. Never replay input,
+// follow the pending diagnostic URL or guess an address from page content.
+async fn restart_unresponsive_document(
+    transport: &dyn CdpTransport,
+    scope: &CommandScope,
+    target_key: &str,
+) -> std::result::Result<(), TransportError> {
+    let info = transport
+        .send_raw(
+            &CommandScope::Browser,
+            "Target.getTargetInfo",
+            serde_json::json!({"targetId":target_key}),
+        )
+        .await?;
+    let info = info.get("result").unwrap_or(&info);
+    if info.pointer("/targetInfo/targetId").and_then(Value::as_str) != Some(target_key)
+        || !matches!(
+            info.pointer("/targetInfo/url").and_then(Value::as_str),
+            Some("chrome://crash/" | "chrome://hang/" | "chrome://shorthang/")
+        )
+    {
+        return Err(TransportError::Timeout);
+    }
+    let history = transport
+        .send_raw(scope, "Page.getNavigationHistory", serde_json::json!({}))
+        .await?;
+    let history = history.get("result").unwrap_or(&history);
+    let index = history["currentIndex"]
+        .as_u64()
+        .and_then(|value| usize::try_from(value).ok())
+        .ok_or(TransportError::CommandFailed)?;
+    let url = history["entries"][index]["url"]
+        .as_str()
+        .ok_or(TransportError::CommandFailed)?;
+    if url != "about:blank"
+        && !url::Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https" | "file"))
+    {
+        return Err(TransportError::CommandFailed);
+    }
+    transport
+        .send_raw(scope, "Page.stopLoading", serde_json::json!({}))
+        .await?;
+    for destination in ["about:blank", url] {
+        let response = transport
+            .send_raw(
+                scope,
+                "Page.navigate",
+                serde_json::json!({"url":destination}),
+            )
+            .await?;
+        let response = response.get("result").unwrap_or(&response);
+        if response.get("errorText").is_some()
+            || response.get("isDownload") == Some(&Value::Bool(true))
+        {
+            return Err(TransportError::CommandFailed);
+        }
+        if url == "about:blank" {
+            break;
+        }
+    }
+    Ok(())
+}
+
+// A crashed renderer cannot read the old frame tree or install the normal
+// reload marker. Only an explicit reload may recover the document.
+async fn revive_crashed_page(
+    page_control: &mut PageControl,
+    state: &mut SupervisorState,
+    transport: Arc<dyn CdpTransport>,
+    shared: &Arc<SessionShared>,
+    request: &krometrail_core::ReloadPageRequest,
+    cancellation: &OperationCancellation,
+) -> Result<BrowserOperationResult> {
+    let target = state.resolve_selection(request.target)?;
+    let target_key = target.target.target.browser_target_key().to_owned();
+    let crashed = target.renderer_crashed;
+    let bound = crate::control::bind_target(state, request.target)?;
+    let target_id = bound.target_id;
+    let scope = CommandScope::Session(bound.transport_session);
+    let started = page_control.session_time()?;
+    let interaction = page_control.next_interaction_id();
+    page_control.invalidate_target_snapshot(target_id);
+    let dispatched = page_control.session_time()?;
+    let kind = krometrail_core::BrowserOperationKind::ReloadPage;
+    let recovery = async {
+        if crashed {
+            transport
+                .send_raw(
+                    &scope,
+                    "Page.reload",
+                    serde_json::json!({"ignoreCache": request.bypass_cache}),
+                )
+                .await?;
+        } else {
+            restart_unresponsive_document(transport.as_ref(), &scope, &target_key).await?;
+        }
+        // Acknowledging reload alone does not prove that a new renderer exists.
+        let response = transport
+            .send_raw(
+                &scope,
+                "Runtime.evaluate",
+                serde_json::json!({
+                    "expression":"document.readyState", "returnByValue":true, "silent":true
+                }),
+            )
+            .await?;
+        if response
+            .pointer("/result/value")
+            .or_else(|| response.pointer("/result/result/value"))
+            .and_then(Value::as_str)
+            .is_none()
+        {
+            return Err(TransportError::CommandFailed);
+        }
+        Ok(())
+    };
+    if let Err(error) = cancellation
+        .race(state.connection_generation, target_id, recovery)
+        .await?
+    {
+        return page_failure_result(
+            page_control,
+            target_id,
+            kind,
+            interaction,
+            started,
+            dispatched,
+            transport_page_error(error, ErrorCode::NavigationFailed, target_id)
+                .with_retry(RetryAdvice::Never),
+        );
+    }
+    commit_supervisor_input(
+        state,
+        SupervisorInput::RendererStateChanged {
+            target_key,
+            crashed: false,
+        },
+        Arc::clone(&transport),
+        shared,
+    )
+    .await?;
+    page_success_result(
+        page_control,
+        transport.as_ref(),
+        state,
+        target_id,
+        kind,
+        interaction,
+        started,
+        dispatched,
+        PageChange::Reloaded,
+        request.target,
+        cancellation,
+    )
+    .await
+    .map(|result| BrowserOperationResult::ReloadPage(Box::new(result)))
 }
 
 async fn activate_target_if_foreground(

@@ -4,6 +4,7 @@ const TARGET_EVENT_NAMES: &[(&str, TargetEventKind)] = &[
     ("Target.targetCreated", TargetEventKind::Created),
     ("Target.targetInfoChanged", TargetEventKind::InfoChanged),
     ("Target.targetDestroyed", TargetEventKind::Destroyed),
+    ("Target.targetCrashed", TargetEventKind::Crashed),
     ("Target.attachedToTarget", TargetEventKind::Attached),
     ("Target.detachedFromTarget", TargetEventKind::Detached),
 ];
@@ -32,6 +33,7 @@ pub(super) enum TargetEventKind {
     Created,
     InfoChanged,
     Destroyed,
+    Crashed,
     Attached,
     Detached,
 }
@@ -1251,6 +1253,10 @@ pub(super) fn parse_event(kind: TargetEventKind, event: NamedEvent) -> Option<Su
                 SupervisorInput::TargetInfoChanged(info)
             })
         }
+        TargetEventKind::Crashed => Some(SupervisorInput::RendererStateChanged {
+            target_key: event.params.get("targetId")?.as_str()?.to_owned(),
+            crashed: true,
+        }),
         TargetEventKind::Destroyed => Some(SupervisorInput::TargetDestroyed {
             target_key: event.params.get("targetId")?.as_str()?.to_owned(),
         }),

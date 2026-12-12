@@ -458,6 +458,144 @@ async fn create_attach_failure_keeps_the_allocated_interaction_anchor() {
 }
 
 #[tokio::test]
+async fn crashed_renderer_reloads_before_attempting_any_document_reads() {
+    let transport = ScriptedCdp::chrome();
+    let session = scripted_session(&transport).await;
+    let target = session.status().await.unwrap().selected_target_id;
+    transport.push_event(
+        "Target.targetCrashed",
+        json!({"targetId":"target-a", "status":"crashed"}),
+    );
+    let probe = || {
+        BrowserOperationRequest::InspectPage(InspectPageRequest {
+            target: PageSelection::Selected,
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if session
+                .execute(probe(), BrowserOperationContext::default())
+                .await
+                .is_err_and(|e| e.message.as_str().contains("crashed"))
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let offset = transport.command_calls().len();
+    transport.push_response("Page.reload", json!({}));
+    transport.push_response(
+        "Runtime.evaluate",
+        json!({"result":{"value":"interactive"}}),
+    );
+    script_live(
+        &transport,
+        "http://fixture/",
+        "Recovered",
+        "fresh-loader",
+        0,
+        &["http://fixture/"],
+    );
+    let reloaded = session
+        .execute(
+            BrowserOperationRequest::ReloadPage(ReloadPageRequest {
+                target: PageSelection::Selected,
+                bypass_cache: true,
+            }),
+            BrowserOperationContext::default(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(reloaded, BrowserOperationResult::ReloadPage(result) if matches!(result.outcome, PageOperationOutcome::Succeeded(_)))
+    );
+    let calls = transport.command_calls();
+    assert_eq!(calls[offset].method, "Page.reload");
+    assert_eq!(calls[offset].params["ignoreCache"], true);
+    assert_eq!(session.status().await.unwrap().selected_target_id, target);
+    session.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn hung_diagnostic_page_recovers_only_the_last_committed_url_on_explicit_reload() {
+    let transport = ScriptedCdp::chrome();
+    let session = scripted_session(&transport).await;
+    let before = session.status().await.unwrap().selected_target_id;
+    let url = "http://fixture/last";
+    transport.push_failure("Runtime.getHeapUsage", TransportError::Timeout);
+    transport.push_response(
+        "Target.getTargetInfo",
+        json!({"targetInfo":{"targetId":"target-a","url":"chrome://crash/"}}),
+    );
+    transport.push_response(
+        "Page.getNavigationHistory",
+        history(1, &["about:blank", url]),
+    );
+    transport.push_response("Page.stopLoading", json!({}));
+    transport.push_response("Page.navigate", json!({"loaderId":"blank"}));
+    transport.push_response("Page.navigate", json!({"loaderId":"recovered"}));
+    transport.push_response("Runtime.evaluate", json!({"result":{"value":"complete"}}));
+    script_live(&transport, url, "Recovered", "recovered", 0, &[url]);
+    let reloaded = session
+        .execute(
+            BrowserOperationRequest::ReloadPage(ReloadPageRequest {
+                target: PageSelection::Selected,
+                bypass_cache: false,
+            }),
+            BrowserOperationContext::default(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(reloaded, BrowserOperationResult::ReloadPage(result) if matches!(result.outcome, PageOperationOutcome::Succeeded(_)))
+    );
+    let calls = transport.command_calls();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.method == "Page.navigate")
+            .map(|c| c.params["url"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["about:blank", url]
+    );
+    assert!(!calls.iter().any(|c| c.method == "Page.reload"));
+    assert_eq!(session.status().await.unwrap().selected_target_id, before);
+    session.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_slow_ordinary_page_does_not_trigger_diagnostic_recovery() {
+    let transport = ScriptedCdp::chrome();
+    let session = scripted_session(&transport).await;
+    transport.push_failure("Runtime.getHeapUsage", TransportError::Timeout);
+    transport.push_response(
+        "Target.getTargetInfo",
+        json!({"targetInfo":{"targetId":"target-a","url":"http://fixture/loading"}}),
+    );
+    let reloaded = session
+        .execute(
+            BrowserOperationRequest::ReloadPage(ReloadPageRequest {
+                target: PageSelection::Selected,
+                bypass_cache: false,
+            }),
+            BrowserOperationContext::default(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(reloaded, BrowserOperationResult::ReloadPage(result) if matches!(result.outcome, PageOperationOutcome::Failed(_)))
+    );
+    assert!(!transport.command_calls().iter().any(|c| matches!(
+        c.method.as_str(),
+        "Page.navigate" | "Page.stopLoading" | "Page.reload"
+    )));
+    session.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn stable_loader_reload_requires_fresh_document_readiness() {
     let transport = ScriptedCdp::chrome();
     let session = scripted_session(&transport).await;
