@@ -35,3 +35,7 @@ The rule is `KrometrailError::for_sent_action`; the boundary applies it in `make
 
 - `browser::control::tests::a_sent_action_is_never_advertised_as_safe_to_repeat`
 - `response::tests::a_reply_to_a_sent_action_never_says_retry_safe`
+
+The final observation of a batch now carries the same retry advice as the
+top-level warning after input. A regression test compares a batch ending in
+a click with a read-only screenshot batch.

@@ -44,3 +44,8 @@ Found in the agent stress pass on 1.7.1.
 - `control::navigation::tests::a_navigation_that_became_a_download_says_so_and_is_not_retried`
 - `control::navigation::tests::a_navigation_that_met_its_deadline_says_the_server_did_not_answer`
 - `response::tests::a_navigation_reports_the_documents_http_status`
+
+Cross-review found that a page could replace its own performance API.
+HTTP status now comes from an isolated world for the committed main frame.
+The frame and loader are rechecked afterward. In the scripted test the
+original document yields 403 and a replacement loader yields no status.

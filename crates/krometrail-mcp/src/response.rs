@@ -926,6 +926,11 @@ fn make_retry_advice_honest(tool: &str, projection: &mut Projection) {
                 }
             }
         }
+        if any_step_sent
+            && let Some(final_observation) = projection.result.get_mut("final_observation")
+        {
+            restate_safe_retry_advice(final_observation);
+        }
         any_step_sent
     } else if is_state_changing_tool(tool) {
         restate_safe_retry_advice(&mut projection.result);
@@ -3630,6 +3635,21 @@ mod tests {
         let read = visible_error("take_screenshot", unobserved);
         let read = serde_json::to_string(read.structured_content.as_ref().unwrap()).unwrap();
         assert!(read.contains("\"retry\":\"safe\""));
+    }
+
+    #[test]
+    fn batch_retry_advice_covers_the_final_observation_after_input_only() {
+        for (operation, expected) in [("click", "never"), ("take_screenshot", "safe")] {
+            let mut projection = Projection::success(json!({
+                "steps":[{"operation":operation,"status":"succeeded"}],
+                "final_observation":{"unavailable":{"code":"page_observation_failed", "message":"missing", "retry":"safe"}}
+            }));
+            make_retry_advice_honest("batch", &mut projection);
+            assert_eq!(
+                projection.result["final_observation"]["unavailable"]["retry"],
+                expected
+            );
+        }
     }
 
     #[test]

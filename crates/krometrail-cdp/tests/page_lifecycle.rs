@@ -1159,6 +1159,48 @@ async fn navigation_rejection_and_malformed_preflight_are_source_safe() {
 }
 
 #[tokio::test]
+async fn navigation_reads_http_status_only_in_the_committed_documents_isolated_world() {
+    for (loader, expected) in [("second", Some(403)), ("other", None)] {
+        let transport = ScriptedCdp::chrome();
+        let session = scripted_session(&transport).await;
+        let url = "http://fixture/second";
+        transport.push_response("Page.getFrameTree", frame("first", "about:blank"));
+        transport.push_response("Page.getNavigationHistory", history(0, &["about:blank"]));
+        transport.push_response(
+            "Page.navigate",
+            json!({"frameId":"main","loaderId":"second"}),
+        );
+        transport.push_response("Page.getFrameTree", frame("second", url));
+        transport.push_response("Page.getNavigationHistory", history(0, &[url]));
+        transport.push_failure("Runtime.evaluate", TransportError::CommandFailed);
+        script_live(&transport, url, "Second", "second", 0, &[url]);
+        transport.push_response("Page.createIsolatedWorld", json!({"executionContextId":33}));
+        transport.push_response("Runtime.evaluate", json!({"result":{"value":403}}));
+        transport.push_response("Page.getFrameTree", frame(loader, url));
+        let result = session
+            .execute(
+                BrowserOperationRequest::NavigatePage(
+                    NavigatePageRequest::new(PageSelection::Selected, url).unwrap(),
+                ),
+                BrowserOperationContext::default(),
+            )
+            .await
+            .unwrap();
+        let BrowserOperationResult::NavigatePage(result) = result else {
+            panic!("navigate")
+        };
+        assert_eq!(result.document_http_status, expected);
+        assert!(
+            transport
+                .command_calls()
+                .iter()
+                .any(|c| c.method == "Runtime.evaluate" && c.params["contextId"] == 33)
+        );
+        session.stop().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn navigation_marks_post_action_screenshot_when_compositor_rendezvous_is_unobserved() {
     let transport = ScriptedCdp::chrome();
     let session = scripted_session(&transport).await;

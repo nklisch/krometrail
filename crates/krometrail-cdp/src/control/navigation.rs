@@ -170,6 +170,7 @@ impl CancellationSignal for OperationCancellation {
 
 #[derive(Clone, Debug)]
 struct DocumentState {
+    frame_id: Option<String>,
     loader_id: String,
     url: String,
     history_index: u32,
@@ -294,9 +295,10 @@ impl PageControl {
             )
             .await;
         match committed {
-            Ok(()) => {
+            Ok(document) => {
                 self.navigation_success(
                     transport,
+                    &document,
                     state,
                     cancel,
                     request.target,
@@ -434,9 +436,10 @@ impl PageControl {
             )
             .await
         {
-            Ok(()) => {
+            Ok(document) => {
                 self.navigation_success(
                     transport,
+                    &document,
                     state,
                     cancel,
                     request.target,
@@ -599,9 +602,10 @@ impl PageControl {
             )
             .await
         {
-            Ok(()) => {
+            Ok(document) => {
                 self.navigation_success(
                     transport,
+                    &document,
                     state,
                     cancel,
                     selection,
@@ -643,7 +647,7 @@ impl PageControl {
         cancel: &OperationCancellation,
         previous_loader: &str,
         marker: &str,
-    ) -> Result<()> {
+    ) -> Result<DocumentState> {
         let deadline = tokio::time::Instant::now() + self.navigation.commit_timeout;
         loop {
             let current = self
@@ -656,7 +660,7 @@ impl PageControl {
                 )
                 .await?;
             if current.loader_id != previous_loader {
-                return Ok(());
+                return Ok(current);
             }
             let readiness = self
                 .observe_before_deadline(
@@ -668,7 +672,7 @@ impl PageControl {
                 )
                 .await?;
             if !readiness.marker_present && readiness.ready {
-                return Ok(());
+                return Ok(current);
             }
             let wake = tokio::time::sleep_until(
                 (tokio::time::Instant::now() + self.navigation.poll_interval).min(deadline),
@@ -717,7 +721,7 @@ impl PageControl {
         connection_generation: u64,
         cancel: &OperationCancellation,
         committed: impl Fn(&DocumentState) -> bool,
-    ) -> Result<()> {
+    ) -> Result<DocumentState> {
         let deadline = tokio::time::Instant::now() + self.navigation.commit_timeout;
         loop {
             if tokio::time::Instant::now() >= deadline {
@@ -736,7 +740,7 @@ impl PageControl {
                 )
                 .await;
             match current {
-                Ok(current) if committed(&current) => return Ok(()),
+                Ok(current) if committed(&current) => return Ok(current),
                 Ok(_) => {}
                 Err(error)
                     if matches!(
@@ -766,6 +770,7 @@ impl PageControl {
     async fn navigation_success(
         &mut self,
         transport: &dyn CdpTransport,
+        committed: &DocumentState,
         state: &SupervisorState,
         cancel: &OperationCancellation,
         selection: PageSelection,
@@ -790,7 +795,9 @@ impl PageControl {
             Err(error) => ObservationPart::Unavailable(error),
         };
         let document_http_status = match bind_target(state, selection) {
-            Ok(bound) => read_document_http_status(transport, &bound.transport_session).await,
+            Ok(bound) => {
+                read_document_http_status(transport, &bound.transport_session, committed).await
+            }
             Err(_) => None,
         };
         let result = self
@@ -1048,6 +1055,7 @@ async fn read_document(
         ));
     }
     Ok(DocumentState {
+        frame_id: frame.get("id").and_then(Value::as_str).map(str::to_owned),
         loader_id,
         url,
         history_index,
@@ -1065,19 +1073,37 @@ async fn restore_viewport_for_observation(
     Ok(())
 }
 
-/// The HTTP status of the committed main document, from the page's own navigation timing entry.
-/// Best effort: a `file:`, `data:` or `about:` document has none, and an unanswered read is not a
-/// navigation failure.
+/// Read only the committed main document. The page can replace its own
+/// performance methods, so the timing API must run in an isolated world.
+/// A concurrent navigation invalidates the value, even for the same URL.
 async fn read_document_http_status(
     transport: &dyn CdpTransport,
     session: &crate::transport::TransportSessionId,
+    committed: &DocumentState,
 ) -> Option<u16> {
+    let frame_id = committed.frame_id.as_deref()?;
+    if committed.loader_id.is_empty()
+        || !committed.url.starts_with("http://") && !committed.url.starts_with("https://")
+    {
+        return None;
+    }
+    let scope = CommandScope::Session(session.clone());
+    let world = transport
+        .send_raw(
+            &scope,
+            "Page.createIsolatedWorld",
+            json!({"frameId":frame_id,"worldName":"krometrail-document-status"}),
+        )
+        .await
+        .ok()?;
+    let context = world.get("result").unwrap_or(&world)["executionContextId"].as_u64()?;
     let response = transport
         .send_raw(
-            &CommandScope::Session(session.clone()),
+            &scope,
             "Runtime.evaluate",
             json!({
-                "expression": "(() => { const entry = performance.getEntriesByType('navigation')[0]; return entry && typeof entry.responseStatus === 'number' ? entry.responseStatus : 0; })()",
+                "contextId": context,
+                "expression":"performance.getEntriesByType('navigation')[0]?.responseStatus",
                 "returnByValue": true,
                 "silent": true,
             }),
@@ -1088,6 +1114,17 @@ async fn read_document_http_status(
         .pointer("/result/value")
         .or_else(|| response.pointer("/result/result/value"))
         .and_then(Value::as_u64)?;
+    let tree = transport
+        .send_raw(&scope, "Page.getFrameTree", json!({}))
+        .await
+        .ok()?;
+    let frame = tree
+        .get("result")
+        .unwrap_or(&tree)
+        .pointer("/frameTree/frame")?;
+    if frame["id"] != frame_id || frame["loaderId"] != committed.loader_id {
+        return None;
+    }
     u16::try_from(status)
         .ok()
         .filter(|status| (100..=599).contains(status))
