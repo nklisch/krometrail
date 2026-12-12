@@ -18,6 +18,10 @@ use super::{
 use crate::LocalCdpEndpoint;
 use crate::transport::error::TransportError;
 
+// Page.navigate waits for response headers, unlike ordinary CDP requests.
+// Leave room within the MCP deadline for commit checks and observation.
+const NAVIGATION_TIMEOUT: Duration = Duration::from_secs(12);
+
 type JsonStream = cdpkit::EventStream<serde_json::Value>;
 
 #[derive(Clone, Debug, Default)]
@@ -67,16 +71,19 @@ impl CdpkitTransportFactory {
                 tracing::debug!(error = ?error, "cdpkit connection failed");
                 map_error(error)
             })?;
-            if let Some(timeout) = timeout {
-                cdp.set_command_timeout(timeout);
-            }
-            Ok(Arc::new(CdpkitTransport { cdp }) as Arc<dyn CdpTransport>)
+            let command_timeout = timeout.unwrap_or(Duration::from_secs(30));
+            cdp.set_command_timeout(command_timeout.max(NAVIGATION_TIMEOUT));
+            Ok(Arc::new(CdpkitTransport {
+                cdp: Arc::new(cdp),
+                command_timeout,
+            }) as Arc<dyn CdpTransport>)
         })
     }
 }
 
 pub struct CdpkitTransport {
-    cdp: CDP,
+    cdp: Arc<CDP>,
+    command_timeout: Duration,
 }
 
 impl CdpkitTransport {
@@ -113,19 +120,54 @@ impl CdpTransport for CdpkitTransport {
             if invalid {
                 return Err(TransportError::InvalidInput);
             }
-            let result = match &scope {
-                CommandScope::Browser => self.cdp.send_raw(&method, params).await,
-                CommandScope::Session(session) => {
-                    self.cdp
-                        .owned_session(session.as_str())
-                        .send_raw(&method, params)
-                        .await
-                }
-            };
-            result.map_err(|error| {
-                tracing::debug!(error = ?error, method, "cdpkit raw command failed");
-                map_error(error)
-            })
+            let navigation = matches!(
+                method.as_str(),
+                "Page.navigate" | "Page.navigateToHistoryEntry" | "Page.reload"
+            );
+            let cdp = Arc::clone(&self.cdp);
+            let command_scope = scope.clone();
+            let mut command = Box::pin(async move {
+                let response = match command_scope {
+                    CommandScope::Browser => cdp.send_raw(&method, params).await,
+                    CommandScope::Session(session) => {
+                        cdp.owned_session(session.as_str())
+                            .send_raw(&method, params)
+                            .await
+                    }
+                };
+                response.map_err(|error| {
+                    tracing::debug!(error = ?error, method, "cdpkit raw command failed");
+                    map_error(error)
+                })
+            });
+            if !navigation {
+                return match tokio::time::timeout(self.command_timeout, &mut command).await {
+                    Ok(response) => response,
+                    Err(_) => {
+                        // cdpkit removes pending ids on its own timeout. Let the
+                        // already-dispatched command drain without replaying it.
+                        tokio::spawn(command);
+                        Err(TransportError::Timeout)
+                    }
+                };
+            }
+            let response = command.await;
+            if matches!(response, Err(TransportError::Timeout))
+                && let CommandScope::Session(session) = scope
+            {
+                let target = self.cdp.owned_session(session.as_str());
+                let stopped = tokio::time::timeout(
+                    Duration::from_secs(1),
+                    target.send_raw("Page.stopLoading", serde_json::json!({})),
+                )
+                .await;
+                tracing::warn!(
+                    event = "browser.navigation.timeout",
+                    stopped = matches!(stopped, Ok(Ok(_))),
+                    "page navigation exceeded the response deadline"
+                );
+            }
+            response
         })
     }
 
@@ -221,6 +263,55 @@ mod tests {
     use super::*;
 
     fn assert_send_sync<T: Send + Sync>() {}
+
+    #[tokio::test]
+    async fn navigation_timeout_stops_only_the_affected_loader_then_reuses_session() {
+        use futures_util::SinkExt;
+        use serde_json::{Value, json};
+        use tokio_tungstenite::tungstenite::Message;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let browser = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+            for method in ["Page.navigate", "Page.stopLoading", "Page.getFrameTree"] {
+                let message = ws.next().await.unwrap().unwrap();
+                let request: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+                assert_eq!(request["method"], method);
+                assert_eq!(request["sessionId"], "one");
+                if method != "Page.navigate" {
+                    ws.send(Message::Text(
+                        json!({"id":request["id"], "sessionId":"one", "result":{}})
+                            .to_string()
+                            .into(),
+                    ))
+                    .await
+                    .unwrap();
+                }
+            }
+        });
+        let cdp = CDP::connect_ws(&format!("ws://{address}/devtools/browser/test"))
+            .await
+            .unwrap();
+        cdp.set_command_timeout(Duration::from_millis(250));
+        let transport = CdpkitTransport {
+            cdp: Arc::new(cdp),
+            command_timeout: Duration::from_secs(1),
+        };
+        let scope = CommandScope::session("one").unwrap();
+        assert_eq!(
+            transport
+                .send_raw(&scope, "Page.navigate", json!({}))
+                .await
+                .unwrap_err(),
+            TransportError::Timeout
+        );
+        transport
+            .send_raw(&scope, "Page.getFrameTree", json!({}))
+            .await
+            .unwrap();
+        browser.await.unwrap();
+    }
 
     #[test]
     fn adapter_is_send_sync_and_does_not_advertise_reconnect() {
