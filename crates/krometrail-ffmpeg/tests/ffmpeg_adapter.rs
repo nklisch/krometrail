@@ -97,10 +97,18 @@ fn context(cancellation: Arc<dyn CancellationSignal>, duration: Duration) -> Vid
     }
 }
 
+const FIXTURE_START_TIMEOUT: Duration = Duration::from_secs(2);
+
 async fn wait_for_active_pid(fixture: &support::FixtureExecutable) -> u32 {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + FIXTURE_START_TIMEOUT;
     loop {
-        if let Some(pid) = fixture.active_pid() {
+        // The fixture publishes its PID before the working directory. Killing
+        // it between those writes makes the cleanup check race its startup.
+        if let Some(pid) = fixture.active_pid()
+            && fixture
+                .working_directory()
+                .is_some_and(|path| path.is_dir())
+        {
             return pid;
         }
         assert!(Instant::now() < deadline, "compiled fixture did not start");
@@ -326,19 +334,15 @@ async fn executable_drift_fails_as_unavailable_before_request_staging() {
 async fn active_encode_honors_cancellation_and_deadline() {
     let (fixture, encoder) = qualified("hang_after_qualification").await;
     let active_cancellation = ManualCancellation::new();
-    let trigger = Arc::clone(&active_cancellation);
-    let trigger_task = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(40)).await;
-        trigger.cancel();
+    let encode = encoder.encode(
+        support::video_request(),
+        context(active_cancellation.clone(), Duration::from_secs(5)),
+    );
+    let (result, ()) = tokio::join!(encode, async {
+        wait_for_active_pid(&fixture).await;
+        active_cancellation.cancel();
     });
-    let error = encoder
-        .encode(
-            support::video_request(),
-            context(active_cancellation, Duration::from_secs(5)),
-        )
-        .await
-        .unwrap_err();
-    trigger_task.await.unwrap();
+    let error = result.unwrap_err();
     assert_eq!(error.code, ErrorCode::Cancelled);
     assert!(!fixture.working_directory().unwrap().exists());
 
@@ -346,7 +350,9 @@ async fn active_encode_honors_cancellation_and_deadline() {
     let error = encoder
         .encode(
             support::video_request(),
-            context(cancellation(), Duration::from_millis(50)),
+            // Give the process the same startup budget as the active PID check.
+            // The fixture hangs for a minute if the deadline is ignored.
+            context(cancellation(), FIXTURE_START_TIMEOUT),
         )
         .await
         .unwrap_err();
