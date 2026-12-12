@@ -402,8 +402,11 @@ impl McpService {
     pub async fn serve_stdio(self) -> Result<()> {
         let stop = tokio_util::sync::CancellationToken::new();
         let signal_stop = stop.clone();
+        // Install listeners before a cold client can see the first byte.
+        // A task spawned here need not be polled before response delivery.
+        let shutdown = shutdown_signal()?;
         let signal = tokio::spawn(async move {
-            wait_for_shutdown_signal().await;
+            shutdown.await;
             signal_stop.cancel();
         });
         let io = crate::stdio::State::new(stop.clone());
@@ -518,22 +521,26 @@ async fn await_sdk_phase<T>(
     }
 }
 
-async fn wait_for_shutdown_signal() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        let mut interrupt = signal(SignalKind::interrupt()).ok();
-        let mut terminate = signal(SignalKind::terminate()).ok();
+#[cfg(unix)]
+fn shutdown_signal() -> Result<impl std::future::Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut interrupt = signal(SignalKind::interrupt())
+        .map_err(|_| service_error("failed to install the MCP interrupt listener"))?;
+    let mut terminate = signal(SignalKind::terminate())
+        .map_err(|_| service_error("failed to install the MCP termination listener"))?;
+    Ok(async move {
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => {},
-            _ = async { interrupt.as_mut().expect("guarded signal").recv().await }, if interrupt.is_some() => {},
-            _ = async { terminate.as_mut().expect("guarded signal").recv().await }, if terminate.is_some() => {},
+            _ = interrupt.recv() => {},
+            _ = terminate.recv() => {},
         }
-    }
-    #[cfg(not(unix))]
-    {
+    })
+}
+
+#[cfg(not(unix))]
+fn shutdown_signal() -> Result<impl std::future::Future<Output = ()>> {
+    Ok(async {
         let _ = tokio::signal::ctrl_c().await;
-    }
+    })
 }
 
 fn delivery_error(message: impl Into<String>) -> KrometrailError {
