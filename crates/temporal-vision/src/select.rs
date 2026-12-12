@@ -616,13 +616,20 @@ pub fn select_storyboard_frames_with_analysis<F: Clone + Eq, M: Eq, G: Eq, P: As
         selected_frames,
         omitted_anchors: omitted.into_boxed_slice(),
         before_index: baseline,
-        // "During" is what happened in between. When a frame shows something neither end
-        // shows, that frame is the answer; the frame furthest from the baseline is often just
-        // the last one, and repeats "after".
+        // "During" is what happened after the action. When a frame there shows something neither
+        // end shows, that frame is the answer; the frame furthest from the baseline is often just
+        // the last one, and repeats "after". A standout from before the action, or from the far
+        // side of a declared gap, stays a context tile: it is not what the action did.
         during_index: standouts
             .iter()
             .map(|standout| standout.frame_index)
-            .find(|index| selected[*index] && *index != baseline && *index != final_frame)
+            .find(|index| {
+                selected[*index]
+                    && *index > baseline
+                    && *index != final_frame
+                    && source.frames()[*index].timestamp() >= anchor
+                    && analysis.segments[*index] == analysis.segments[baseline]
+            })
             .or(peak)
             .or(post_anchor)
             .unwrap_or(baseline),
@@ -1130,6 +1137,115 @@ mod tests {
             serde_json::to_vec(&selection).unwrap(),
             serde_json::to_vec(&selection).unwrap()
         );
+    }
+
+    /// Frames 32x16 pixels: a left and a right grid cell, each one flat colour. Ten nanoseconds
+    /// apart, so a declared gap fits between two frames.
+    fn two_cell_sequence(
+        cells: &[[[u8; 3]; 2]],
+        gaps: Vec<DeclaredGap<u8>>,
+    ) -> (TestSequence, NormalizedSequence<u8>) {
+        let dimensions = PixelDimensions::new(32, 16).unwrap();
+        let frames = cells
+            .iter()
+            .enumerate()
+            .map(|(index, [left, right])| {
+                let mut pixels = Vec::with_capacity(32 * 16 * 4);
+                for _row in 0..16 {
+                    for column in 0..32 {
+                        let colour = if column < 16 { left } else { right };
+                        pixels.extend_from_slice(&[colour[0], colour[1], colour[2], 255]);
+                    }
+                }
+                Frame::new(
+                    index as u8,
+                    Timestamp::from_nanos(index as u64 * 10),
+                    dimensions,
+                    PixelFormat::Rgba8SrgbStraight,
+                    pixels.into_boxed_slice(),
+                )
+                .unwrap()
+            })
+            .collect();
+        let source =
+            FrameSequence::new(frames, Vec::<Marker<u8>>::new(), gaps, None, None).unwrap();
+        let normalized = normalize_sequence(
+            &source,
+            NormalizationParameters::new(
+                Rgb8::new(0, 0, 0),
+                None,
+                IntegerScale::IDENTITY,
+                ProcessingLimits::default(),
+            ),
+        )
+        .unwrap();
+        (source, normalized)
+    }
+
+    const WHITE: [u8; 3] = [255, 255, 255];
+    const YELLOW: [u8; 3] = [241, 196, 15];
+    const GREEN: [u8; 3] = [39, 174, 96];
+
+    #[test]
+    fn a_flash_before_the_action_is_a_context_tile_and_never_the_during_tile() {
+        // A flash at frame 2, the action after frame 5, a lasting change from frame 7.
+        let mut cells = vec![[WHITE, WHITE]; 10];
+        cells[2][0] = YELLOW;
+        for frame in cells.iter_mut().skip(7) {
+            frame[1] = GREEN;
+        }
+        let (source, normalized) = two_cell_sequence(&cells, Vec::new());
+        let selection = select_storyboard_frames(
+            &source,
+            &normalized,
+            Timestamp::from_nanos(55),
+            StoryboardTileLimit::new(8).unwrap(),
+            MeasurementParameters::new(0),
+        )
+        .unwrap();
+        assert_eq!(selection.before_index(), 5);
+        assert!(
+            selection.during_index() > 5,
+            "during must follow the action, got frame {}",
+            selection.during_index()
+        );
+        let flash = selection
+            .selected_frames()
+            .iter()
+            .find(|frame| frame.frame_index() == 2)
+            .expect("the earlier flash is still shown as a context tile");
+        assert!(flash.reasons().contains(&SelectionReason::TransientState));
+    }
+
+    #[test]
+    fn a_flash_across_a_declared_gap_is_not_the_during_tile() {
+        // The action follows frame 3. Capture has a declared gap between frames 5 and 6, and a
+        // flash shows at frame 7, on the far side of it.
+        let mut cells = vec![[WHITE, WHITE]; 10];
+        cells[7][0] = YELLOW;
+        let gap = DeclaredGap::new(
+            1,
+            crate::TimeRange::new(Timestamp::from_nanos(52), Timestamp::from_nanos(58)).unwrap(),
+            "loss",
+            None,
+        )
+        .unwrap();
+        let (source, normalized) = two_cell_sequence(&cells, vec![gap]);
+        let selection = select_storyboard_frames(
+            &source,
+            &normalized,
+            Timestamp::from_nanos(35),
+            StoryboardTileLimit::new(8).unwrap(),
+            MeasurementParameters::new(0),
+        )
+        .unwrap();
+        assert_eq!(selection.before_index(), 3);
+        assert_ne!(
+            selection.during_index(),
+            7,
+            "a frame beyond a capture gap is not evidence of what the action did"
+        );
+        assert!(selection.during_index() <= 5);
     }
 
     #[test]

@@ -288,52 +288,86 @@ fn describe_run(
                 .map(move |near_column| (near_row * grid.columns + near_column) as usize)
         })
     };
-    let mut patches = 0;
+    // Lasting change outside the in-between cells forms regions. Each is walked once and keeps
+    // its bounding box, so many patches around one large lasting change read that box and do
+    // not each walk the change.
+    let mut region_of = vec![usize::MAX; cell_count];
+    let mut region_reach: Vec<Reach> = Vec::new();
+    let mut frontier = Vec::new();
+    for seed in 0..cell_count {
+        if in_union[seed] || !rested[seed] || region_of[seed] != usize::MAX {
+            continue;
+        }
+        let region = region_reach.len();
+        region_of[seed] = region;
+        frontier.push(seed);
+        let mut reach = Reach::with(None, seed, grid);
+        while let Some(cell) = frontier.pop() {
+            reach = Reach::with(Some(reach), cell, grid);
+            for near in neighbours(cell) {
+                if !in_union[near] && rested[near] && region_of[near] == usize::MAX {
+                    region_of[near] = region;
+                    frontier.push(near);
+                }
+            }
+        }
+        region_reach.push(reach);
+    }
+
+    // A second walk names the patches and finds where each came to rest: its own cells that
+    // ended changed, and the regions of lasting change it touches. Both walks visit a cell and
+    // its eight neighbours a fixed number of times, so thousands of scattered patches cost no
+    // more than one patch of the same total size.
+    let mut rest_of_patch: Vec<Option<Reach>> = Vec::new();
     for seed in 0..cell_count {
         if !in_union[seed] || patch_of[seed] != usize::MAX {
             continue;
         }
-        patch_of[seed] = patches;
-        let mut frontier = vec![seed];
+        let patch = rest_of_patch.len();
+        patch_of[seed] = patch;
+        frontier.push(seed);
+        let mut rest: Option<Reach> = None;
         while let Some(cell) = frontier.pop() {
+            // A cell the mover both crossed and ended on is part of its resting place. A slow
+            // mover leaves every resting cell half covered in some frame, so resting cells
+            // cannot be looked for only outside the patch.
+            if rested[cell] {
+                rest = Some(Reach::with(rest, cell, grid));
+            }
             for near in neighbours(cell) {
-                if in_union[near] && patch_of[near] == usize::MAX {
-                    patch_of[near] = patches;
-                    frontier.push(near);
+                if in_union[near] {
+                    if patch_of[near] == usize::MAX {
+                        patch_of[near] = patch;
+                        frontier.push(near);
+                    }
+                } else if region_of[near] != usize::MAX {
+                    rest = Some(region_reach[region_of[near]].joined(rest));
                 }
             }
         }
-        patches += 1;
+        // Only something that moved and stayed moved can overshoot: a patch with no resting
+        // place ended as it began.
+        rest_of_patch.push(rest);
     }
 
+    // One pass over each frame's in-between cells gives every patch its reach in that frame.
     let mut extreme: Option<(u32, std::cmp::Reverse<usize>)> = None;
-    for patch in 0..patches {
-        let mut reached = vec![false; cell_count];
-        let mut frontier = (0..cell_count)
-            .filter(|cell| patch_of[*cell] == patch)
-            .collect::<Vec<_>>();
-        let mut rest_cells = Vec::new();
-        while let Some(cell) = frontier.pop() {
-            for near in neighbours(cell) {
-                if !reached[near] && rested[near] && patch_of[near] != patch {
-                    reached[near] = true;
-                    rest_cells.push(near);
-                    frontier.push(near);
-                }
+    let mut reach_of_patch: Vec<Option<Reach>> = vec![None; rest_of_patch.len()];
+    let mut touched = Vec::new();
+    for (index, cells) in between.iter().enumerate().take(end).skip(start) {
+        for cell in cells {
+            let patch = patch_of[*cell];
+            if rest_of_patch[patch].is_none() {
+                continue;
             }
+            if reach_of_patch[patch].is_none() {
+                touched.push(patch);
+            }
+            reach_of_patch[patch] = Some(Reach::with(reach_of_patch[patch], *cell, grid));
         }
-        // Only something that moved and stayed moved can overshoot.
-        let Some(rest) = Reach::of(rest_cells.into_iter(), grid) else {
-            continue;
-        };
-        for (index, cells) in between.iter().enumerate().take(end).skip(start) {
-            let Some(reach) = Reach::of(
-                cells
-                    .iter()
-                    .copied()
-                    .filter(|cell| patch_of[*cell] == patch),
-                grid,
-            ) else {
+        for patch in touched.drain(..) {
+            let (Some(reach), Some(rest)) = (reach_of_patch[patch].take(), rest_of_patch[patch])
+            else {
                 continue;
             };
             let beyond = reach.beyond(rest);
@@ -371,25 +405,37 @@ struct Reach {
 }
 
 impl Reach {
-    fn of(cells: impl Iterator<Item = usize>, grid: Grid) -> Option<Self> {
-        cells.fold(None, |reach: Option<Self>, cell| {
-            let column = cell as u32 % grid.columns;
-            let row = cell as u32 / grid.columns;
-            Some(match reach {
-                None => Self {
-                    left: column,
-                    right: column,
-                    top: row,
-                    bottom: row,
-                },
-                Some(reach) => Self {
-                    left: reach.left.min(column),
-                    right: reach.right.max(column),
-                    top: reach.top.min(row),
-                    bottom: reach.bottom.max(row),
-                },
-            })
-        })
+    /// The box grown to hold one more cell.
+    fn with(reach: Option<Self>, cell: usize, grid: Grid) -> Self {
+        let column = cell as u32 % grid.columns;
+        let row = cell as u32 / grid.columns;
+        match reach {
+            None => Self {
+                left: column,
+                right: column,
+                top: row,
+                bottom: row,
+            },
+            Some(reach) => Self {
+                left: reach.left.min(column),
+                right: reach.right.max(column),
+                top: reach.top.min(row),
+                bottom: reach.bottom.max(row),
+            },
+        }
+    }
+
+    /// The smallest box holding this one and `other`.
+    fn joined(self, other: Option<Self>) -> Self {
+        match other {
+            None => self,
+            Some(other) => Self {
+                left: self.left.min(other.left),
+                right: self.right.max(other.right),
+                top: self.top.min(other.top),
+                bottom: self.bottom.max(other.bottom),
+            },
+        }
     }
 
     /// How many cells this box reaches past `rest` in the direction it reaches furthest.
@@ -538,6 +584,33 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_overshoot_whose_resting_cells_were_all_crossed_is_still_named() {
+        // Four pixels a frame: every cell of the resting place is half covered in some frame on
+        // the way, so all of them are in-between cells too.
+        let position = |index: usize| -> u32 {
+            match index {
+                0..=1 => 16,
+                2..=34 => 16 + (index as u32 - 1) * 4,
+                35..=42 => 148 - (index as u32 - 34) * 4,
+                _ => 116,
+            }
+        };
+        let frames = (0..50)
+            .map(|index| frame(index, &[(position(index), 16, 32, 32, RED)]))
+            .collect::<Vec<_>>();
+        let standouts = find_standouts(&frames, grid());
+        assert_eq!(
+            standouts[0].kind,
+            StandoutKind::MotionExtreme,
+            "{standouts:?}"
+        );
+        assert!(
+            (32..=36).contains(&standouts[0].frame_index),
+            "{standouts:?}"
+        );
+    }
+
+    #[test]
     fn an_unrelated_change_elsewhere_does_not_hide_an_overshoot() {
         // The same slide, while a block appears at the far right in frame 5 and stays: the kind
         // of change a fading scrollbar or a status line makes.
@@ -634,6 +707,79 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert!(find_standouts(&pop_in, grid()).is_empty());
+    }
+
+    #[test]
+    fn many_scattered_patches_are_handled_in_one_walk() {
+        // A wide frame where every other cell flashes in the middle frame: hundreds of separate
+        // patches. Each ends as it began, so there is one transient state and no motion extreme.
+        let width = 16 * 64;
+        let height = 16 * 8;
+        let dimensions = PixelDimensions::new(width, height).unwrap();
+        let paint = |flash: bool| {
+            let mut pixels = vec![255_u8; (width * height * 4) as usize];
+            if flash {
+                for row in 0..height {
+                    for column in 0..width {
+                        if (column / 16) % 2 == 0 && (row / 16) % 2 == 0 {
+                            let offset = ((row * width + column) * 4) as usize;
+                            pixels[offset..offset + 3].copy_from_slice(&YELLOW);
+                        }
+                    }
+                }
+            }
+            signature_from_rgba8(
+                &pixels,
+                dimensions,
+                PixelRect::new(0, 0, width, height).unwrap(),
+            )
+        };
+        let frames = (0..9).map(|index| paint(index == 4)).collect::<Vec<_>>();
+        let standouts = find_standouts(&frames, Grid::for_area(width, height));
+        assert_eq!(standouts.len(), 1, "{standouts:?}");
+        assert_eq!(standouts[0].frame_index, 4);
+        assert_eq!(standouts[0].kind, StandoutKind::TransientState);
+        assert_eq!(standouts[0].strength, 32 * 4);
+    }
+
+    #[test]
+    fn patches_around_one_lasting_change_each_read_its_extent() {
+        // A band across the frame turns green for good from frame 5. Above it, every other cell
+        // flashes in frame 4 only, each touching the band: sixteen patches that all rest on the
+        // same lasting change. None reaches two cells past the band, so none is an overshoot.
+        let width = 16 * 32;
+        let height = 16 * 4;
+        let dimensions = PixelDimensions::new(width, height).unwrap();
+        let paint = |index: usize| {
+            let mut pixels = vec![255_u8; (width * height * 4) as usize];
+            let mut fill = |x: u32, y: u32, w: u32, h: u32, color: [u8; 3]| {
+                for row in y..y + h {
+                    for column in x..x + w {
+                        let offset = ((row * width + column) * 4) as usize;
+                        pixels[offset..offset + 3].copy_from_slice(&color);
+                    }
+                }
+            };
+            if index >= 5 {
+                fill(0, 32, width, 16, GREEN);
+            }
+            if index == 4 {
+                for column in (0..32).step_by(2) {
+                    fill(column * 16, 16, 16, 16, YELLOW);
+                }
+            }
+            signature_from_rgba8(
+                &pixels,
+                dimensions,
+                PixelRect::new(0, 0, width, height).unwrap(),
+            )
+        };
+        let frames = (0..9).map(paint).collect::<Vec<_>>();
+        let standouts = find_standouts(&frames, Grid::for_area(width, height));
+        assert_eq!(standouts.len(), 1, "{standouts:?}");
+        assert_eq!(standouts[0].frame_index, 4);
+        assert_eq!(standouts[0].kind, StandoutKind::TransientState);
+        assert_eq!(standouts[0].strength, 16);
     }
 
     #[test]

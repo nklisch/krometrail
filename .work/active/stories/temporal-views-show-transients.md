@@ -34,8 +34,9 @@ showed neither.
   half-rendered layout) and a *motion extreme* (the changed area reaches further than where it ends: an overshoot).
   Cells that change in more than half of the frame-to-frame steps are always moving and take no part.
 - **The storyboard** gives those frames tiles before its generic fill, with the new selection reasons
-  `transient_state` and `motion_extreme`. "During" in the orientation view is such a frame when there is one, and
-  its label says so ("DURING - SEEN ONLY IN BETWEEN", "DURING - FURTHEST REACH").
+  `transient_state` and `motion_extreme`. "During" in the orientation view is such a frame when one follows the
+  action in the same unbroken run of frames, and its label says so ("DURING - SEEN ONLY IN BETWEEN", "DURING -
+  FURTHEST REACH"). A flash before the action, or across a declared gap, keeps its own tile and is never "during".
 - **The region filmstrip** reads its region in every frame it is given and moves evenly spaced tiles onto those
   frames. With nothing standing out the choice is the even one, as before.
 - **The artifact service** lets both views read up to 48 frames of the range before choosing, within the decoded
@@ -48,6 +49,10 @@ Measured on that page with the new build: the default bundle's 8-tile storyboard
 `transient_state`) and the overshoot (reason `motion_extreme`); an 8-tile region filmstrip of the strip shows both.
 The bundle took 0.7 to 1.3 s (48 of about 84 frames analyzed).
 
+A motion extreme is judged against where the mover came to rest: the cells it crossed that ended changed, and the
+touching cells that ended changed. Each run of in-between frames is described in one walk of the grid, whatever
+the number of separate patches.
+
 ## Tests
 
 - `states::tests::a_brief_flash_is_found_among_frames_that_otherwise_only_animate`
@@ -57,6 +62,10 @@ The bundle took 0.7 to 1.3 s (48 of about 84 frames analyzed).
 - `states::tests::a_slide_that_stops_where_it_ends_has_no_motion_extreme`
 - `states::tests::always_moving_and_drifting_areas_and_lasting_changes_are_not_standouts`
 - `states::tests::with_nothing_standing_out_the_even_choice_is_kept`
+- `states::tests::a_slow_overshoot_whose_resting_cells_were_all_crossed_is_still_named`
+- `states::tests::many_scattered_patches_are_handled_in_one_walk`
+- `select::tests::a_flash_before_the_action_is_a_context_tile_and_never_the_during_tile`
+- `select::tests::a_flash_across_a_declared_gap_is_not_the_during_tile`
 - `filmstrip::tests::tiles_go_to_a_flash_that_evenly_spaced_tiles_step_past`
 
 ## Left
