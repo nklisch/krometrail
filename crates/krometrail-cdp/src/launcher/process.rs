@@ -79,6 +79,13 @@ impl ManagedChromeProcess {
         }
     }
 
+    #[cfg(feature = "cdpkit-transport")]
+    pub(crate) fn desktop_activity(
+        &self,
+    ) -> Option<tokio::sync::watch::Sender<tokio::time::Instant>> {
+        self.desktop.as_ref().map(|d| d.activity.clone())
+    }
+
     pub fn child_id(&self) -> u32 {
         self.pid
     }

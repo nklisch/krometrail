@@ -37,3 +37,11 @@ and status now report effective_display in every detail tier. An attachment
 has no managed launch mode. The tests cover cache expiry, executable changes
 and display ownership. Headless launches request a 1440 by 900 window and
 NCU launches request maximization. The browser keeps its own user agent.
+
+NCU expires unclaimed desktops in an hour. Long sessions now use brief
+non-forcing claims every 25 minutes. A permanent exclusive claim would
+block handoff to native input. The renewal task is owned by the desktop,
+stops on shutdown and respects the idle lifetime even when an abandoned
+server keeps running. Simulated time covers renewal past an hour and the
+idle cutoff. Two real claim-and-release cycles on the private desktop left
+it unclaimed after each cycle.

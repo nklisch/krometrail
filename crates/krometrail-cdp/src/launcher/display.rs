@@ -108,6 +108,39 @@ impl DisplayProbe {
 pub(super) struct NcuDesktop {
     id: String,
     owned: bool,
+    pub(super) activity: tokio::sync::watch::Sender<tokio::time::Instant>,
+    renewal: Option<tokio::task::JoinHandle<()>>,
+}
+
+// Unclaimed NCU desktops expire in one hour. A permanent exclusive claim
+// would prevent native input by the agent's own NCU connection. Briefly
+// claim and release instead, without ever displacing a native owner. Respect
+// NCU's 24-hour idle lifetime even if an abandoned server keeps running.
+async fn renew_while_active<F: std::future::Future<Output = ()> + Send>(
+    activity: tokio::sync::watch::Receiver<tokio::time::Instant>,
+    mut renew: impl FnMut() -> F,
+) {
+    const INTERVAL: Duration = Duration::from_secs(25 * 60);
+    const IDLE: Duration = Duration::from_secs(24 * 60 * 60);
+    loop {
+        tokio::time::sleep(INTERVAL).await;
+        let idle = activity.borrow().elapsed();
+        if activity.has_changed().is_err() || idle >= IDLE {
+            break;
+        }
+        if idle < IDLE - Duration::from_secs(3600) {
+            renew().await;
+        }
+    }
+}
+
+fn renew_desktop(id: &str) -> Result<(), LaunchError> {
+    // EOF on stdin releases the temporary claim after the receipt.
+    let receipt = ncu(Command::new("ncu").args(["session", "--desktop", id, "--claim"]))?;
+    if receipt["desktop_id"] != id {
+        return Err(LaunchError::NcuUnavailable);
+    }
+    Ok(())
 }
 
 impl NcuDesktop {
@@ -122,9 +155,12 @@ impl NcuDesktop {
             .as_str()
             .filter(|id| id.starts_with("desktop-") && result["owned"] == true)
             .ok_or(LaunchError::NcuUnavailable)?;
-        let desktop = Self {
+        let (activity, last_active) = tokio::sync::watch::channel(tokio::time::Instant::now());
+        let mut desktop = Self {
             id: id.to_owned(),
             owned: true,
+            activity,
+            renewal: None,
         };
         let state = result["state"]
             .as_str()
@@ -151,10 +187,28 @@ impl NcuDesktop {
             .as_u64()
             .and_then(|n| u32::try_from(n).ok())
             .ok_or(LaunchError::NcuUnavailable)?;
+        let desktop_id = desktop.id.clone();
+        desktop.renewal = Some(tokio::spawn(async move {
+            renew_while_active(last_active, || {
+                let id = desktop_id.clone();
+                async move {
+                    if !matches!(
+                        tokio::task::spawn_blocking(move || renew_desktop(&id)).await,
+                        Ok(Ok(()))
+                    ) {
+                        tracing::debug!("NCU desktop already claimed or unavailable for renewal");
+                    }
+                }
+            })
+            .await;
+        }));
         Ok((profile, ManagedChromeProcess::ncu(desktop, pid)))
     }
 
     pub(super) fn destroy(&mut self) -> bool {
+        if let Some(task) = self.renewal.take() {
+            task.abort();
+        }
         if self.owned {
             self.owned = ncu(Command::new("ncu").args(["desktop", "destroy", &self.id])).is_err();
         }
@@ -202,6 +256,26 @@ fn ncu(command: &mut Command) -> Result<Value, LaunchError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn desktop_renewal_spans_long_browser_work_but_stops_after_inactivity() {
+        let (activity, last_active) = tokio::sync::watch::channel(tokio::time::Instant::now());
+        let mut renewals = 0;
+        let started = tokio::time::Instant::now();
+        renew_while_active(last_active, || {
+            renewals += 1;
+            if renewals == 4 {
+                activity.send_replace(tokio::time::Instant::now());
+            }
+            std::future::ready(())
+        })
+        .await;
+        assert!(renewals > 4);
+        let last_use = *activity.borrow();
+        assert!(last_use.duration_since(started) > Duration::from_secs(3600));
+        assert!(last_use.elapsed() >= Duration::from_secs(24 * 3600));
+        assert!(last_use.elapsed() < Duration::from_secs(25 * 3600));
+    }
 
     #[test]
     fn only_explicit_desktop_inherits_a_display() {

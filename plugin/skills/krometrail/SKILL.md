@@ -94,8 +94,9 @@ observation or retained-capture health. State those limits instead of treating t
 
 With `display: "ncu"` the reply's profile identity is the id of the native-computer-use desktop
 the browser runs in. Claim that desktop with your own native-computer-use connection to look at
-the window or drive a native dialog, and for any task that may run longer than an hour: an owned
-desktop that nobody has claimed is removed after an hour, and the browser goes with it.
+the window or drive a native dialog. Krometrail briefly claims and releases an idle desktop
+during long browser tasks, leaving native claims alone. An abandoned session can expire
+after about a day without browser activity.
 `stop_browser` removes the desktop.
 
 With a `browser_slot`, `start_browser` uses a temporary profile unless you name one.

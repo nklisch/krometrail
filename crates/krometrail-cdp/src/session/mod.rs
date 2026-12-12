@@ -345,6 +345,9 @@ impl BrowserConnector for ProductionBrowserConnector {
                     tracing::debug!(error = ?error, "browser session setup failed");
                     session_setup_error(error)
                 })?;
+            let desktop_activity = launched
+                .as_ref()
+                .and_then(|chrome| chrome.process.desktop_activity());
             let effective_display = launched.as_ref().map(|chrome| chrome.effective_display);
             let (profile, process, profile_lease) = if let Some(launched) = launched.take() {
                 let (_endpoint, profile_lease, process) = launched.into_parts();
@@ -502,6 +505,7 @@ impl BrowserConnector for ProductionBrowserConnector {
                 ownership,
                 profile,
                 effective_display,
+                desktop_activity,
                 state: Mutex::new(state.clone()),
                 subscribers,
                 command_tx,
@@ -658,6 +662,7 @@ pub(crate) struct SessionShared {
     ownership: BrowserOwnership,
     profile: ProfileRef,
     effective_display: Option<krometrail_core::BrowserDisplay>,
+    desktop_activity: Option<tokio::sync::watch::Sender<tokio::time::Instant>>,
     state: Mutex<SupervisorState>,
     subscribers: Arc<SubscriberRegistry>,
     command_tx: mpsc::Sender<SupervisorCommand>,
@@ -756,6 +761,9 @@ impl BrowserSessionPort for ProductionSession {
     }
 
     fn status(&self) -> PortFuture<'_, Result<BrowserStatus>> {
+        if let Some(activity) = &self.shared.desktop_activity {
+            activity.send_replace(tokio::time::Instant::now());
+        }
         let browser_events = self.shared.browser_events.as_ref();
         let (session_state, compatibility, selected_target_id, pages) = {
             let state = self.shared.state.lock().expect("session state lock");
@@ -827,6 +835,9 @@ impl BrowserSessionPort for ProductionSession {
         request: BrowserOperationRequest,
         context: BrowserOperationContext,
     ) -> PortFuture<'_, Result<BrowserOperationResult>> {
+        if let Some(activity) = &self.shared.desktop_activity {
+            activity.send_replace(tokio::time::Instant::now());
+        }
         let shared = Arc::clone(&self.shared);
         Box::pin(async move {
             let request = match request {
@@ -1342,6 +1353,7 @@ mod tests {
             ownership: BrowserOwnership::Managed,
             profile: ProfileRef::External,
             effective_display: None,
+            desktop_activity: None,
             state: Mutex::new(SupervisorState::new(compatibility.clone())),
             subscribers: Arc::new(SubscriberRegistry::new(4)),
             command_tx,
@@ -2566,6 +2578,7 @@ mod tests {
             ownership: BrowserOwnership::Attached,
             profile: ProfileRef::External,
             effective_display: None,
+            desktop_activity: None,
             state: Mutex::new(state.clone()),
             subscribers: Arc::new(SubscriberRegistry::new(8)),
             command_tx,
