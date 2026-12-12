@@ -24,3 +24,7 @@ The concurrent owner test covers independent start, duplicate rejection,
 stopping one browser without disturbing the other and shutdown of all slots.
 A two-browser MCP run read the other page and returned to the original one
 after stopping the second browser.
+
+The server advertises slot routing once during initialization. The MCP routing
+test starts two slots with separate capture strides, stops one, reads the other
+and confirms that the unnamed owner remains empty.

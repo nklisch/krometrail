@@ -59,8 +59,7 @@ impl KrometrailMcpServer {
                 .entry("properties")
                 .or_insert_with(|| serde_json::json!({}));
             properties["browser_slot"] = serde_json::json!({
-                "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$",
-                "description": "Use one name across start, actions and stop for an independent browser."
+                "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"
             });
         }
         let catalogue = Arc::new(crate::catalogue::Catalogue::new(tools));
@@ -207,7 +206,7 @@ impl ServerHandler for KrometrailMcpServer {
         ServerInfo::new(capabilities)
             .with_protocol_version(ProtocolVersion::V_2026_07_28)
             .with_server_info(Implementation::new("krometrail", env!("CARGO_PKG_VERSION")).with_title("Krometrail browser control"))
-            .with_instructions("One active browser per process. Start/attach before browser control; list_managed_profiles needs no browser. Temporal evidence remains readable after stop in this process, subject to retention. Range handles and retained resources do not survive process restart. Resource inventories are intentionally empty: use exact URIs from tool results and resource templates, never guess. Downloads require their managed session to remain active. Follow tools/list nextCursor until absent.")
+            .with_instructions("Start or attach before controlling a browser. Use the same browser_slot on start, actions and stop for an independent browser. Named starts default to temporary profiles. list_managed_profiles needs no browser. Temporal evidence remains readable after stop in this process, subject to retention. Range handles and retained resources do not survive process restart. Resource inventories are intentionally empty: use exact URIs from tool results and resource templates, never guess. Downloads require their managed session to remain active. Follow tools/list nextCursor until absent.")
     }
 }
 
@@ -2152,6 +2151,42 @@ mod tests {
             panic!("start_browser did not forward a launch request")
         };
         assert_eq!(request.focus, krometrail_core::BrowserFocusPolicy::Preserve);
+    }
+
+    #[tokio::test]
+    async fn browser_slot_routes_lifecycle_to_independent_temporary_profiles() {
+        let connector = LifecycleConnector::new();
+        let responses = invoke_control_tools(
+            Arc::clone(&connector),
+            vec![
+                (
+                    "start_browser",
+                    json!({"browser_slot":"first", "every_nth_frame":2}),
+                ),
+                (
+                    "start_browser",
+                    json!({"browser_slot":"second", "every_nth_frame":7}),
+                ),
+                ("stop_browser", json!({"browser_slot":"second"})),
+                ("browser_status", json!({"browser_slot":"first"})),
+                ("browser_status", json!({})),
+            ],
+        )
+        .await;
+        for response in &responses[..4] {
+            assert_eq!(response["result"]["isError"], false);
+        }
+        assert_eq!(
+            responses[3]["result"]["structuredContent"]["result"]["every_nth_frame"],
+            2
+        );
+        assert_eq!(responses[4]["result"]["isError"], true);
+        assert_eq!(connector.requests().len(), 2);
+        for request in connector.requests() {
+            assert!(
+                matches!(request, BrowserConnectRequest::Launch(request) if request.profile == krometrail_core::ManagedProfile::Temporary)
+            );
+        }
     }
 
     #[tokio::test]
