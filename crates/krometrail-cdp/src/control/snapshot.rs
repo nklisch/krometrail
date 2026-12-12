@@ -454,6 +454,9 @@ impl PageControl {
             Some(frame) => frame.fingerprint.clone(),
             None => document_fingerprint(transport, &scope, bound.target_id).await?,
         };
+        if frame.is_none() || include_dom_semantics || include_document_geometry {
+            check_serialization_size(transport, &scope, bound.target_id).await?;
+        }
         let ax_params = frame.map_or_else(
             || json!({}),
             |frame| json!({"frameId": frame.fingerprint.frame_id}),
@@ -1495,6 +1498,66 @@ fn decode_dom_snapshot(
     target_id: TargetId,
 ) -> Result<HashMap<i64, SemanticNodeMetadata>> {
     Ok(decode_dom_snapshot_with_geometry(response, document, target_id, false, None)?.metadata)
+}
+
+// A dense table produced 15,646,032 bytes at 16,008 elements and 23,505,407
+// at 24,008. Allow 1 KiB per element against the 16 MiB frame limit. The
+// decoded node limit cannot protect the socket from an oversized frame.
+const FULL_TREE_ELEMENT_LIMIT: u64 = 16_384;
+
+async fn check_serialization_size(
+    transport: &dyn CdpTransport,
+    scope: &CommandScope,
+    target_id: TargetId,
+) -> Result<()> {
+    // DOM counters are cheap but include detached documents. Verify the live
+    // document when the renderer count alone cannot rule out a large tree.
+    let Ok(counters) = transport
+        .send_raw(scope, "Memory.getDOMCounters", json!({}))
+        .await
+    else {
+        // Some debugging endpoints do not expose the optional Memory domain.
+        return Ok(());
+    };
+    let counters = counters.get("result").unwrap_or(&counters);
+    if !counters["nodes"]
+        .as_u64()
+        .is_some_and(|nodes| nodes > FULL_TREE_ELEMENT_LIMIT)
+    {
+        return Ok(());
+    }
+    let result = transport
+        .send_raw(
+            scope,
+            "Runtime.evaluate",
+            json!({
+                "expression": "document.getElementsByTagName('*').length",
+                "returnByValue": true, "throwOnSideEffect": true, "silent": true,
+            }),
+        )
+        .await
+        .map_err(|error| transport_error(error, ErrorCode::PageObservationFailed, target_id))?;
+    let count = result
+        .pointer("/result/value")
+        .or_else(|| result.pointer("/result/result/value"))
+        .and_then(Value::as_u64)
+        .ok_or_else(|| {
+            operation_error(
+                ErrorCode::PageObservationFailed,
+                target_id,
+                "could not verify the size of a large document before accessibility capture",
+            )
+        })?;
+    if count <= FULL_TREE_ELEMENT_LIMIT {
+        return Ok(());
+    }
+    Err(KrometrailError::limit_exceeded(
+        ErrorCode::PageObservationFailed,
+        "document elements before full accessibility tree capture",
+        count, FULL_TREE_ELEMENT_LIMIT, None::<u64>,
+    ).with_context(ErrorContext { target_id: Some(target_id), ..ErrorContext::default() })
+     .with_retry(RetryAdvice::Never)
+     .with_recovery(NonEmptyText::new("The page is still open. Use evaluate_page for a bounded selection, a viewport screenshot, or a frame-scoped snapshot.").unwrap()))
 }
 
 fn snapshot_node_limit_error(
@@ -4897,6 +4960,49 @@ mod tests {
                 .iter()
                 .all(|(method, _)| method != "DOMSnapshot.captureSnapshot")
         );
+    }
+
+    #[tokio::test]
+    async fn oversized_document_skips_serialization_and_a_later_small_document_works() {
+        let transport = SnapshotTransport::default();
+        let mut control = page_control();
+        for count in [24_008, 16_008] {
+            transport.push("Page.getFrameTree", frame_tree("main-loader"));
+            transport.push("Memory.getDOMCounters", json!({"nodes":60_000}));
+            transport.push("Runtime.evaluate", json!({"result":{"value":count}}));
+        }
+        transport.push("Accessibility.getFullAXTree", child_ax_tree());
+        let error = control
+            .snapshot(
+                &transport,
+                &frame_bound(),
+                SnapshotPageRequest::new(target()),
+                krometrail_core::SessionTime::ZERO,
+                true,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::PageObservationFailed);
+        assert_eq!(error.retry, RetryAdvice::Never);
+        assert!(
+            transport
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(method, _)| method != "Accessibility.getFullAXTree"
+                    && method != "DOMSnapshot.captureSnapshot")
+        );
+        control
+            .snapshot(
+                &transport,
+                &frame_bound(),
+                SnapshotPageRequest::new(target()),
+                krometrail_core::SessionTime::ZERO,
+                false,
+            )
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
