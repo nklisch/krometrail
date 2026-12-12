@@ -37,6 +37,7 @@ pub enum ProcessError {
 /// The sole authority for terminating a managed browser tree.
 pub struct ManagedChromeProcess {
     child: Option<Child>,
+    desktop: Option<super::display::NcuDesktop>,
     pid: u32,
     /// The PGID captured after spawning an isolated child. `None` means the child was supplied
     /// externally (or process-group setup was unavailable), so only its direct `Child` may be
@@ -52,6 +53,7 @@ impl ManagedChromeProcess {
         let process_group = owned_process_group(pid);
         Ok(Self {
             child: Some(child),
+            desktop: None,
             pid,
             process_group,
         })
@@ -62,6 +64,16 @@ impl ManagedChromeProcess {
         let pid = child.id();
         Self {
             child: Some(child),
+            desktop: None,
+            pid,
+            process_group: None,
+        }
+    }
+
+    pub(super) fn ncu(desktop: super::display::NcuDesktop, pid: u32) -> Self {
+        Self {
+            child: None,
+            desktop: Some(desktop),
             pid,
             process_group: None,
         }
@@ -72,6 +84,9 @@ impl ManagedChromeProcess {
     }
 
     pub fn is_alive(&mut self) -> bool {
+        if self.desktop.is_some() {
+            return true;
+        }
         self.child
             .as_mut()
             .is_some_and(|child| child.try_wait().ok().flatten().is_none())
@@ -127,6 +142,16 @@ impl ManagedChromeProcess {
     /// period. A browser leader can exit before helpers do, so direct-child reaping is deliberately
     /// followed by group cleanup and a positive no-members check.
     pub async fn terminate(&mut self, grace: Duration) -> Result<ProcessTermination, ProcessError> {
+        if let Some(mut desktop) = self.desktop.take() {
+            let destroyed = tokio::task::spawn_blocking(move || desktop.destroy())
+                .await
+                .unwrap_or(false);
+            return destroyed
+                .then_some(ProcessTermination {
+                    exit: SanitizedProcessExit::Unknown,
+                })
+                .ok_or(ProcessError::TerminationFailed);
+        }
         let deadline = tokio::time::Instant::now() + grace;
         if self.child.is_none() {
             self.finish_group_termination(deadline, grace).await?;
@@ -179,6 +204,9 @@ impl ManagedChromeProcess {
     /// force-killed only while the captured PGID is demonstrably ours; after the leader exits,
     /// `/proc` membership prevents a recycled PID/PGID from becoming an unrelated signal target.
     pub(crate) fn force_kill_now(&mut self) -> bool {
+        if let Some(mut desktop) = self.desktop.take() {
+            return desktop.destroy();
+        }
         let Some(mut child) = self.child.take() else {
             return !self.group_has_members();
         };

@@ -60,6 +60,21 @@ impl ProfileLease {
         }
     }
 
+    pub(super) fn ncu(path: PathBuf, desktop: &str) -> Result<Self, ProfileError> {
+        // NCU owns both the lock and cleanup. Expose its desktop id as the
+        // temporary profile name so native input can target the same window.
+        Ok(Self {
+            path,
+            lock_path: PathBuf::new(),
+            lock: None,
+            profile: ProfileRef::temporary(
+                ProfileIdentity::new(desktop).map_err(|_| ProfileError::InvalidName)?,
+            ),
+            kind: ProfileLeaseKind::Temporary,
+            cleanup_temporary: false,
+        })
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -137,7 +152,9 @@ impl ProfileLease {
         // Dropping the file before deleting the directory is required on Windows. Reusable
         // profile data is intentionally retained even if lock cleanup itself fails. Removing the
         // active-port handoff avoids a stale endpoint being mistaken for a future launch.
-        self.lock.take();
+        if self.lock.take().is_none() {
+            return;
+        }
         let _ = fs::remove_file(self.path.join("DevToolsActivePort"));
         let _ = fs::remove_file(&self.lock_path);
         if self.cleanup_temporary {

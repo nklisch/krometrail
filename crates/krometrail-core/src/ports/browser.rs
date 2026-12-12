@@ -88,6 +88,21 @@ pub enum BrowserFocusPolicy {
     Preserve,
 }
 
+/// The display is independent of tab focus. Only desktop may open a visible
+/// window on the caller's display.
+#[derive(
+    Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserDisplay {
+    #[default]
+    HeadlessGpu,
+    Headless,
+    Ncu,
+    Virtual,
+    Desktop,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct LaunchBrowser {
     pub executable: Option<PathBuf>,
@@ -95,13 +110,14 @@ pub struct LaunchBrowser {
     pub initial_url: Option<String>,
     pub every_nth_frame: EveryNthFrame,
     pub focus: BrowserFocusPolicy,
+    pub display: BrowserDisplay,
 }
 
 #[derive(Default, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 struct LaunchBrowserWire {
     executable: Option<PathBuf>,
-    profile: ManagedProfile,
+    profile: Option<ManagedProfile>,
     initial_url: Option<String>,
     #[serde(default)]
     #[schemars(default)]
@@ -109,6 +125,11 @@ struct LaunchBrowserWire {
     #[serde(default)]
     #[schemars(default)]
     focus: BrowserFocusPolicy,
+    /// headless_gpu probes acceleration and falls back offscreen. ncu uses a
+    /// private temporary desktop. virtual uses Gamescope. desktop is visible.
+    #[serde(default)]
+    #[schemars(default)]
+    display: BrowserDisplay,
 }
 
 delegate_json_schema!(LaunchBrowser => LaunchBrowserWire);
@@ -120,7 +141,11 @@ impl<'de> Deserialize<'de> for LaunchBrowser {
         deserialize_validated(deserializer, |wire: LaunchBrowserWire| {
             let request = Self {
                 executable: wire.executable,
-                profile: wire.profile,
+                profile: wire.profile.unwrap_or_else(|| match wire.display {
+                    BrowserDisplay::Ncu => ManagedProfile::Temporary,
+                    _ => ManagedProfile::default(),
+                }),
+                display: wire.display,
                 initial_url: wire.initial_url,
                 every_nth_frame: wire.every_nth_frame,
                 focus: wire.focus,
@@ -139,6 +164,7 @@ impl LaunchBrowser {
             initial_url: None,
             every_nth_frame: EveryNthFrame::default(),
             focus: BrowserFocusPolicy::default(),
+            display: BrowserDisplay::default(),
         }
     }
 
@@ -146,6 +172,11 @@ impl LaunchBrowser {
     /// fields remain available to trusted in-process callers, while external
     /// JSON uses this same constructor through `Deserialize`.
     pub fn validate(&self) -> Result<()> {
+        if self.display == BrowserDisplay::Ncu && self.profile != ManagedProfile::Temporary {
+            return Err(invalid(
+                "NCU owns a private temporary profile. Omit profile or choose temporary.",
+            ));
+        }
         if let Some(url) = self.initial_url.as_deref() {
             validate_initial_browser_url(url)?;
         }
@@ -227,6 +258,27 @@ mod initial_url_tests {
             .as_array()
             .expect("optional URL schema should contain nullable types");
         assert!(types.iter().any(|value| value == "string"));
+    }
+
+    #[test]
+    fn display_requires_explicit_desktop_and_ncu_owns_its_profile() {
+        let parse = |args| serde_json::from_value::<LaunchBrowser>(args);
+        assert_eq!(
+            parse(serde_json::json!({})).unwrap().display,
+            BrowserDisplay::HeadlessGpu
+        );
+        for display in ["headless_gpu", "headless", "ncu", "virtual", "desktop"] {
+            let launch = parse(serde_json::json!({"display":display})).unwrap();
+            assert_eq!(serde_json::to_value(launch.display).unwrap(), display);
+            if display == "ncu" {
+                assert_eq!(launch.profile, ManagedProfile::Temporary);
+            }
+        }
+        assert!(
+            parse(serde_json::json!({"display":"ncu","profile":{"reusable":{"name":"work"}}}))
+                .is_err()
+        );
+        assert!(parse(serde_json::json!({"display":"other"})).is_err());
     }
 
     #[test]

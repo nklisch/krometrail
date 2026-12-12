@@ -3,15 +3,16 @@
 use super::{
     ChromeLauncher,
     discovery::discover_installations,
+    display,
     process::ManagedChromeProcess,
     profile::{ProfileError, ProfileLease, ProfileLeaseKind},
 };
 use crate::LocalCdpEndpoint;
-use krometrail_core::{BrowserInstallation, LaunchBrowser};
+use krometrail_core::{BrowserDisplay, BrowserInstallation, LaunchBrowser};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     time::{Duration, Instant},
 };
 use thiserror::Error;
@@ -54,6 +55,10 @@ pub enum LaunchError {
     ExecutableUnavailable,
     #[error("browser launch failed")]
     SpawnFailed,
+    #[error("NCU desktop or private Chromium launch is unavailable")]
+    NcuUnavailable,
+    #[error("virtual display requires Gamescope with a headless backend")]
+    VirtualUnavailable,
     #[error("managed profile is already in use")]
     ProfileInUse,
     #[error("managed profile is invalid")]
@@ -81,9 +86,11 @@ impl LaunchError {
             Self::ProcessTerminated => krometrail_core::ErrorCode::BrowserProcessTerminated,
             Self::ShutdownIncomplete => krometrail_core::ErrorCode::ShutdownIncomplete,
             Self::Cancelled => krometrail_core::ErrorCode::Cancelled,
-            Self::SpawnFailed | Self::StartupTimeout | Self::EndpointUnavailable => {
-                krometrail_core::ErrorCode::BrowserLaunchFailed
-            }
+            Self::NcuUnavailable
+            | Self::VirtualUnavailable
+            | Self::SpawnFailed
+            | Self::StartupTimeout
+            | Self::EndpointUnavailable => krometrail_core::ErrorCode::BrowserLaunchFailed,
         }
     }
 }
@@ -217,34 +224,52 @@ impl SystemChromeLauncher {
                 }
             }
         };
-        let profile = match ProfileLease::acquire(&self.config.profile_root, &request.profile) {
-            Ok(profile) => profile,
-            Err(error) => {
-                emit_launch_failed("profile_unavailable");
-                return Err(profile_error(error));
-            }
-        };
-        // Chrome owns allocation of the debugging port. The profile-scoped active-port file is
-        // the child-published handoff, so there is no free-port bind/drop window for another
-        // local process to claim.
-        remove_devtools_active_port(profile.path());
-        let mut command = Command::new(&executable);
-        command
-            .arg("--remote-debugging-address=127.0.0.1")
-            .arg("--remote-debugging-port=0")
-            .arg("--no-first-run")
-            .arg("--no-default-browser-check")
-            .arg(format!("--user-data-dir={}", profile.path().display()))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        command.arg(initial_browser_url(request));
-        // The process guard and profile lease both exist before the first await below.
-        let mut process = match ManagedChromeProcess::spawn(&mut command) {
-            Ok(process) => process,
-            Err(_) => {
-                emit_launch_failed("process_spawn_failed");
-                return Err(LaunchError::SpawnFailed);
-            }
+        request
+            .validate()
+            .map_err(|_| LaunchError::InvalidProfile)?;
+        let (profile, mut process) = if request.display == BrowserDisplay::Ncu {
+            let url = initial_browser_url(request).to_owned();
+            tokio::task::spawn_blocking(move || display::NcuDesktop::launch(&executable, &url))
+                .await
+                .map_err(|_| LaunchError::NcuUnavailable)??
+        } else {
+            let profile = match ProfileLease::acquire(&self.config.profile_root, &request.profile) {
+                Ok(profile) => profile,
+                Err(error) => {
+                    emit_launch_failed("profile_unavailable");
+                    return Err(profile_error(error));
+                }
+            };
+            // Chrome owns allocation of the debugging port. The profile-scoped active-port file is
+            // the child-published handoff, so there is no free-port bind/drop window for another
+            // local process to claim.
+            remove_devtools_active_port(profile.path());
+            let mode =
+                display::resolve(request.display, &executable, &self.config.profile_root).await;
+            let mut command = display::command(&executable, mode);
+            command
+                .arg("--remote-debugging-address=127.0.0.1")
+                .arg("--remote-debugging-port=0")
+                .arg("--no-first-run")
+                .arg("--no-default-browser-check")
+                .arg(format!("--user-data-dir={}", profile.path().display()))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            command.arg(initial_browser_url(request));
+            // The process guard and profile lease both exist before the first await below.
+            let process = match ManagedChromeProcess::spawn(&mut command) {
+                Ok(process) => process,
+                Err(_) => {
+                    emit_launch_failed("process_spawn_failed");
+                    return Err(if mode == BrowserDisplay::Virtual {
+                        LaunchError::VirtualUnavailable
+                    } else {
+                        LaunchError::SpawnFailed
+                    });
+                }
+            };
+            (profile, process)
         };
         tracing::info!(
             event = "browser.launch.started",
@@ -458,7 +483,8 @@ impl ProfileLeaseLogging for ProfileLease {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use krometrail_core::{ManagedProfile, ProfileIdentity};
+    use krometrail_core::ManagedProfile;
+    use std::process::Command;
 
     #[tokio::test]
     async fn attach_validation_has_no_managed_side_effects() {
@@ -466,15 +492,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(endpoint.redacted_label(), "127.0.0.1:9222");
-    }
-
-    #[test]
-    fn launcher_config_does_not_make_headless_or_gpu_a_product_default() {
-        let launcher = SystemChromeLauncher::new(LauncherConfig::default());
-        assert!(launcher.config().startup_timeout > Duration::ZERO);
-        let _ = ManagedProfile::Reusable {
-            name: ProfileIdentity::new("profile").unwrap(),
-        };
     }
 
     #[test]

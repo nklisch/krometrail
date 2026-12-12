@@ -980,6 +980,21 @@ impl Drop for ProductionSession {
 
 fn launch_error_to_core(error: &LaunchError) -> KrometrailError {
     let code = error.stable_code();
+    match error {
+        LaunchError::NcuUnavailable => {
+            return stable_error(
+                code,
+                "NCU private desktop launch unavailable. Check ncu and Chromium or choose headless.",
+            );
+        }
+        LaunchError::VirtualUnavailable => {
+            return stable_error(
+                code,
+                "Virtual display requires Gamescope. Install gamescope or choose headless.",
+            );
+        }
+        _ => {}
+    }
     stable_error(
         code,
         match code {
@@ -1113,6 +1128,7 @@ mod tests {
             profile: krometrail_core::ManagedProfile::Temporary,
             initial_url: None,
             every_nth_frame: stride,
+            display: Default::default(),
             focus: krometrail_core::BrowserFocusPolicy::default(),
         });
         let attach = BrowserConnectRequest::Attach(

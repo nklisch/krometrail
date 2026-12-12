@@ -1102,6 +1102,7 @@ async fn opt_in_real_chrome_runs_complete_managed_page_lifecycle() {
             profile: ManagedProfile::Temporary,
             initial_url: Some(first_url.clone()),
             every_nth_frame: krometrail_core::EveryNthFrame::default(),
+            display: Default::default(),
             focus: krometrail_core::BrowserFocusPolicy::default(),
         }))
         .await
@@ -1334,6 +1335,7 @@ async fn opt_in_real_chrome_preserve_focus_creates_a_background_tab() {
             profile: ManagedProfile::Temporary,
             initial_url: Some(first_url),
             every_nth_frame: krometrail_core::EveryNthFrame::default(),
+            display: Default::default(),
             focus: krometrail_core::BrowserFocusPolicy::Preserve,
         }))
         .await
@@ -1471,6 +1473,7 @@ async fn opt_in_real_chrome_window_open_popup_commits_and_is_adopted() {
             profile: ManagedProfile::Temporary,
             initial_url: Some(support::chrome::page_lifecycle_fixture_url("index.html")),
             every_nth_frame: krometrail_core::EveryNthFrame::default(),
+            display: Default::default(),
             focus: krometrail_core::BrowserFocusPolicy::default(),
         }))
         .await
@@ -1605,6 +1608,7 @@ async fn opt_in_real_chrome_reopens_named_profile_state() {
                 profile: profile.clone(),
                 initial_url: Some(url.clone()),
                 every_nth_frame: krometrail_core::EveryNthFrame::default(),
+                display: Default::default(),
                 focus: krometrail_core::BrowserFocusPolicy::default(),
             }))
             .await

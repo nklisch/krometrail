@@ -1,0 +1,26 @@
+---
+id: offscreen-browser-launch
+kind: story
+stage: done
+tags: [browser, testing]
+parent: null
+depends_on: []
+release_binding: null
+research_refs: []
+research_origin: null
+created: 2026-12-12
+updated: 2026-12-12
+---
+
+# Keep agent browsers off the user's display by default
+
+The launch display is independent of tab focus. The default uses modern headless
+Chrome. Linux first probes WebGL 2 with ANGLE Vulkan in an isolated temporary
+profile. A failed probe selects standard headless before loading the supplied
+URL. Explicit choices also include standard headless, Gamescope's virtual
+display, a private NCU desktop, and the user's visible desktop. NCU owns a
+temporary Chromium profile and its desktop ID is the returned profile name.
+
+Launch tests cover display isolation, profile validation and fallback after
+an unsuccessful probe. No GPU model, absolute tool path or remote endpoint
+is part of the contract.

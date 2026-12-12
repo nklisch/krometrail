@@ -36,6 +36,7 @@ async fn opt_in_managed_session_stops_without_retaining_temporary_profile() {
         profile: ManagedProfile::Temporary,
         initial_url: Some(support::chrome::fixture_url()),
         every_nth_frame: krometrail_core::EveryNthFrame::default(),
+        display: Default::default(),
         focus: krometrail_core::BrowserFocusPolicy::default(),
     };
     let session = connector
@@ -88,6 +89,7 @@ async fn opt_in_managed_launch_attach_targets_and_external_survival() {
         profile: ManagedProfile::Temporary,
         initial_url: Some(support::chrome::fixture_url()),
         every_nth_frame: krometrail_core::EveryNthFrame::default(),
+        display: Default::default(),
         focus: krometrail_core::BrowserFocusPolicy::default(),
     };
     let mut launched = launcher

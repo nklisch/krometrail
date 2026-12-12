@@ -161,6 +161,7 @@ async fn managed_scripted_session(
                 profile: krometrail_core::ManagedProfile::Temporary,
                 initial_url: None,
                 every_nth_frame: krometrail_core::EveryNthFrame::default(),
+                display: Default::default(),
                 focus: krometrail_core::BrowserFocusPolicy::Foreground,
             },
         ))
@@ -1852,6 +1853,7 @@ async fn opt_in_real_chrome_synchronizes_dialog_open_and_close() {
                 profile: krometrail_core::ManagedProfile::Temporary,
                 initial_url: Some(support::chrome::verified_interactions_fixture_url()),
                 every_nth_frame: krometrail_core::EveryNthFrame::default(),
+                display: Default::default(),
                 focus: krometrail_core::BrowserFocusPolicy::default(),
             },
         ))
@@ -1933,6 +1935,7 @@ async fn opt_in_real_chrome_checkbox_click_reports_a_checked_postcondition_delta
                 profile: krometrail_core::ManagedProfile::Temporary,
                 initial_url: Some(support::chrome::verified_interactions_fixture_url()),
                 every_nth_frame: krometrail_core::EveryNthFrame::default(),
+                display: Default::default(),
                 focus: krometrail_core::BrowserFocusPolicy::default(),
             },
         ))
@@ -2016,6 +2019,7 @@ async fn opt_in_real_chrome_qualifies_explicit_clipboard_without_sentinel_leaks(
                 profile: krometrail_core::ManagedProfile::Temporary,
                 initial_url: Some(support::chrome::verified_interactions_fixture_url()),
                 every_nth_frame: krometrail_core::EveryNthFrame::default(),
+                display: Default::default(),
                 focus: krometrail_core::BrowserFocusPolicy::Foreground,
             },
         ))
@@ -2132,6 +2136,7 @@ async fn opt_in_real_chrome_executes_verified_interaction_families() {
                 profile: krometrail_core::ManagedProfile::Temporary,
                 initial_url: Some(support::chrome::verified_interactions_fixture_url()),
                 every_nth_frame: krometrail_core::EveryNthFrame::default(),
+                display: Default::default(),
                 focus: krometrail_core::BrowserFocusPolicy::default(),
             },
         ))
@@ -2637,6 +2642,7 @@ async fn opt_in_real_chrome_qualifies_upload_affordance_resolution() {
                 profile: krometrail_core::ManagedProfile::Temporary,
                 initial_url: Some(support::chrome::verified_interactions_fixture_url()),
                 every_nth_frame: krometrail_core::EveryNthFrame::default(),
+                display: Default::default(),
                 focus: krometrail_core::BrowserFocusPolicy::default(),
             },
         ))
@@ -2771,6 +2777,7 @@ async fn opt_in_real_chrome_qualifies_temporal_fill_and_native_segments() {
                 profile: krometrail_core::ManagedProfile::Temporary,
                 initial_url: Some(support::chrome::verified_interactions_fixture_url()),
                 every_nth_frame: krometrail_core::EveryNthFrame::default(),
+                display: Default::default(),
                 focus: krometrail_core::BrowserFocusPolicy::default(),
             },
         ))
@@ -3002,6 +3009,7 @@ async fn opt_in_real_chrome_resolves_semantic_queries_to_exact_references() {
                 profile: krometrail_core::ManagedProfile::Temporary,
                 initial_url: Some(fixture_url.clone()),
                 every_nth_frame: krometrail_core::EveryNthFrame::default(),
+                display: Default::default(),
                 focus: krometrail_core::BrowserFocusPolicy::default(),
             },
         ))
@@ -3164,6 +3172,7 @@ async fn opt_in_real_chrome_qualifies_exact_native_disclosure_queries() {
                 profile: krometrail_core::ManagedProfile::Temporary,
                 initial_url: Some(support::chrome::verified_interactions_fixture_url()),
                 every_nth_frame: krometrail_core::EveryNthFrame::default(),
+                display: Default::default(),
                 focus: krometrail_core::BrowserFocusPolicy::default(),
             },
         ))
@@ -3325,6 +3334,7 @@ async fn opt_in_real_chrome_qualifies_viewport_presets_guidance_and_target_isola
                 profile: krometrail_core::ManagedProfile::Temporary,
                 initial_url: Some(fixture_url.clone()),
                 every_nth_frame: krometrail_core::EveryNthFrame::default(),
+                display: Default::default(),
                 focus: krometrail_core::BrowserFocusPolicy::default(),
             },
         ))
@@ -3622,6 +3632,7 @@ async fn opt_in_real_chrome_qualifies_frame_actions_staleness_and_bounded_assets
                 profile: krometrail_core::ManagedProfile::Temporary,
                 initial_url: Some(fixture_url.clone()),
                 every_nth_frame: krometrail_core::EveryNthFrame::default(),
+                display: Default::default(),
                 focus: krometrail_core::BrowserFocusPolicy::Foreground,
             },
         ))
@@ -4520,6 +4531,7 @@ async fn opt_in_real_chrome_qualifies_download_and_popup_side_channel_facts() {
                 profile: krometrail_core::ManagedProfile::Temporary,
                 initial_url: Some(fixture.side_channel_url()),
                 every_nth_frame: krometrail_core::EveryNthFrame::default(),
+                display: Default::default(),
                 focus: krometrail_core::BrowserFocusPolicy::Foreground,
             },
         ))

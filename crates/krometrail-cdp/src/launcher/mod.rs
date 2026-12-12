@@ -5,6 +5,7 @@
 //! constructs a process or profile guard.
 
 mod discovery;
+mod display;
 mod process;
 mod profile;
 mod startup;

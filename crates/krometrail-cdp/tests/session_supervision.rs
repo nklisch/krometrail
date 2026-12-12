@@ -904,6 +904,7 @@ async fn opt_in_real_chrome_reconnects_through_a_new_physical_proxy_connection()
         profile: krometrail_core::ManagedProfile::Temporary,
         initial_url: Some(support::chrome::fixture_url()),
         every_nth_frame: krometrail_core::EveryNthFrame::default(),
+        display: Default::default(),
         focus: krometrail_core::BrowserFocusPolicy::default(),
     };
     // The browser is deliberately launched outside ProductionBrowserConnector. The connector

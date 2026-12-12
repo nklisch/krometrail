@@ -30,11 +30,11 @@ pub use artifacts::{
     VideoArtifactLookup, VideoArtifactPublication, VideoArtifactPublish, VideoArtifactReadLookup,
 };
 pub use browser::{
-    AttachBrowser, BrowserConnectRequest, BrowserConnector, BrowserFailureKind, BrowserFocusPolicy,
-    BrowserOperationContext, BrowserPageTargets, BrowserSessionEvents, BrowserSessionPort,
-    CancellationSignal, CurrentReferenceGeometry, CurrentReferenceGeometryRequest, EveryNthFrame,
-    LaunchBrowser, MAX_EVERY_NTH_FRAME, MIN_EVERY_NTH_FRAME, ManagedProfile,
-    ResolvedReferenceGeometry,
+    AttachBrowser, BrowserConnectRequest, BrowserConnector, BrowserDisplay, BrowserFailureKind,
+    BrowserFocusPolicy, BrowserOperationContext, BrowserPageTargets, BrowserSessionEvents,
+    BrowserSessionPort, CancellationSignal, CurrentReferenceGeometry,
+    CurrentReferenceGeometryRequest, EveryNthFrame, LaunchBrowser, MAX_EVERY_NTH_FRAME,
+    MIN_EVERY_NTH_FRAME, ManagedProfile, ResolvedReferenceGeometry,
 };
 pub use browser_events::{
     BrowserEventCursor, BrowserEventSelector, BrowserEventSink, BrowserEventSource,
@@ -719,6 +719,7 @@ mod tests {
                 profile: ManagedProfile::Temporary,
                 initial_url: None,
                 every_nth_frame: EveryNthFrame::default(),
+                display: Default::default(),
                 focus: BrowserFocusPolicy::default(),
             })),
         );

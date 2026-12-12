@@ -67,10 +67,8 @@ impl VersionProbeOutcome {
     }
 }
 
-const TRANSIENT_SPAWN_RETRIES: usize = 4;
-
-fn spawn_version_probe(path: &Path) -> io::Result<Child> {
-    let mut retry = 0;
+fn spawn_version_probe(path: &Path, deadline: std::time::Instant) -> io::Result<Child> {
+    let mut delay = Duration::from_millis(1);
     loop {
         let child = Command::new(path)
             .arg("--version")
@@ -82,10 +80,12 @@ fn spawn_version_probe(path: &Path) -> io::Result<Child> {
             Ok(child) => return Ok(child),
             Err(error)
                 if error.kind() == io::ErrorKind::ExecutableFileBusy
-                    && retry < TRANSIENT_SPAWN_RETRIES =>
+                    && std::time::Instant::now() < deadline =>
             {
-                std::thread::sleep(Duration::from_millis(1 << retry));
-                retry += 1;
+                std::thread::sleep(
+                    delay.min(deadline.saturating_duration_since(std::time::Instant::now())),
+                );
+                delay = (delay * 2).min(Duration::from_millis(16));
             }
             Err(error) => return Err(error),
         }
@@ -272,7 +272,8 @@ fn is_regular_executable(metadata: &Metadata) -> bool {
 }
 
 fn probe_version(path: &Path, timeout: Duration, output_limit: u64) -> VersionProbeOutcome {
-    let mut child = match spawn_version_probe(path) {
+    let deadline = std::time::Instant::now() + timeout;
+    let mut child = match spawn_version_probe(path, deadline) {
         Ok(child) => child,
         Err(_) => return VersionProbeOutcome::SpawnFailed,
     };
@@ -292,7 +293,6 @@ fn probe_version(path: &Path, timeout: Duration, output_limit: u64) -> VersionPr
             .ok()
             .map(|_| bytes)
     });
-    let deadline = std::time::Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,

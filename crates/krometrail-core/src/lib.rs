@@ -149,8 +149,8 @@ pub use lifecycle::{SessionLifecycle, TargetLifecycle};
 pub use ports::{
     ArtifactCacheKey, ArtifactCacheMetadata, ArtifactLookup, ArtifactPublication, ArtifactPublish,
     ArtifactReadLookup, ArtifactSourceFingerprint, ArtifactStore, AttachBrowser,
-    BrowserConnectRequest, BrowserConnector, BrowserEventCursor, BrowserEventSelector,
-    BrowserEventSink, BrowserEventSource, BrowserEventUnavailableRange,
+    BrowserConnectRequest, BrowserConnector, BrowserDisplay, BrowserEventCursor,
+    BrowserEventSelector, BrowserEventSink, BrowserEventSource, BrowserEventUnavailableRange,
     BrowserEventUnavailableReason, BrowserFailureKind, BrowserFocusPolicy, BrowserOperationContext,
     BrowserPageTargets, BrowserSessionEvents, BrowserSessionPort, CancellationSignal,
     CaptureGapStore, CaptureStatusSamples, CurrentReferenceGeometry,
