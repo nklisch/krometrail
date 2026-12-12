@@ -75,11 +75,52 @@ observation or retained-capture health. State those limits instead of treating t
 
 ## Operate and target
 
-To keep a visible managed Chrome window available for the user to watch without Krometrail
-switching foreground tabs, start it with:
+### Where the browser runs
+
+`start_browser` opens the browser off the user's screen unless asked otherwise. Choose with
+`display`:
+
+| `display` | What it is | Choose it when |
+| --- | --- | --- |
+| `headless_gpu` (default) | Headless Chrome with WebGL on the real GPU. If a start-up probe finds the GPU will not start, it falls back to `headless`. The reply does not say which it used: when the GPU matters, check on a page. | Almost always. |
+| `headless` | Headless Chrome with software WebGL. | The GPU must be left alone. |
+| `ncu` | A real headed Chrome in a private native-computer-use desktop that Krometrail creates and removes. Temporary profile by default. | The task needs a real window: native dialogs, a file chooser, browser chrome, OS-level input. |
+| `virtual` | A real headed Chrome on an invisible display (needs `gamescope`). | A headed browser without NCU. |
+| `desktop` | A visible window on the user's own screen. | Only when the user asks to watch. |
 
 ```json
-{"focus":"preserve"}
+{"display":"ncu","initial_url":"http://127.0.0.1:8080/"}
+```
+
+With `display: "ncu"` the reply's profile identity is the id of the native-computer-use desktop
+the browser runs in. Claim that desktop with your own native-computer-use connection to look at
+the window or drive a native dialog, and for any task that may run longer than an hour: an owned
+desktop that nobody has claimed is removed after an hour, and the browser goes with it.
+`stop_browser` removes the desktop.
+
+With a `browser_slot`, `start_browser` uses a temporary profile unless you name one.
+
+Never pick `desktop` to work around a failure of another choice. A headless page reports itself
+as headless to sites, has no fine pointer or hover media, and shows no native dialogs; use `ncu`
+when a page behaves differently for those reasons.
+
+Each agent that works at the same time names its own browser with `browser_slot`, a short name
+passed on every call from `start_browser` to `stop_browser`:
+
+```json
+{"browser_slot":"review-a","display":"headless_gpu"}
+```
+
+A slot has its own browser, selected page and interaction history, so one agent's `create_page`
+or `stop_browser` never moves or ends another's. Calls without `browser_slot` share the default
+slot. Without a slot, pass an explicit page `target` whenever another agent may be using the same
+session: the selected page is shared.
+
+To keep a visible managed Chrome window (`display: "desktop"`) available for the user to watch
+without Krometrail switching foreground tabs, start it with:
+
+```json
+{"display":"desktop","focus":"preserve"}
 ```
 
 The initial OS process launch may still surface Chrome. After launch, stay on one Chrome-visible tab
@@ -240,6 +281,36 @@ The outer page target applies by default. Response detail is also outer-batch on
 `request` objects cannot contain `response`. Do not nest `batch` or include browser-lifecycle operations
 as steps.
 
+## Read a failure before acting on it
+
+Every error and warning carries `retry`:
+
+- `safe`: repeating the same call cannot do harm. Only reads say this.
+- `after_recovery`: do what `recovery` says first (a fresh snapshot, `handle_dialog`, a running
+  server), then retry.
+- `never`: do not repeat the call as it is.
+
+No reply to an action that changes the page (a click, a key press, a fill, a navigation, a new
+tab, a viewport change) says `safe`. The action may already have happened. Call `observe_live` or
+`inspect_page`, see what it did, then decide. Never repeat a click or a `create_page` because
+its reply was incomplete.
+
+Navigation replies say what happened:
+
+- `http_status` in the result is the server's status for the page. A status of 400 or above comes
+  with a `navigation_failed` warning and a `degraded` reply: the page shown is the server's error
+  page, and it is still there to inspect.
+- A page that could not load names Chrome's network error, for example
+  `net::ERR_NAME_NOT_RESOLVED (the host name did not resolve)` or
+  `net::ERR_CONNECTION_REFUSED (nothing is listening at that address)`. Fix the address or start
+  the server; repeating the call unchanged gives the same answer.
+- A server that does not answer within the navigation deadline (about twelve seconds) fails the
+  navigation and the load is stopped; the page keeps what it showed before. A page whose document
+  arrives quickly but keeps loading returns at once: use `wait` with a `navigation` or `semantic`
+  condition for content that arrives later.
+- An address that starts a download reports that, and the file is in `list_downloads`.
+- When one page is stuck, `create_page` gives a working tab at once.
+
 ## Inspect retained time only when needed
 
 - Compact interval: `temporal_debug_bundle`
@@ -273,16 +344,27 @@ video tools, pass the handle instead of copying the full resolved range:
 ```
 
 Those tools require exactly one of `range_handle` or `range`; keep every other argument required by
-the tool schema. A handle is an immutable process-local convenience for the exact validated range.
+the tool schema. The schemas describe `range` only by reference: it is the complete resolved range
+object from an earlier reply, copied whole, and the handle is the normal choice. A handle is an immutable process-local convenience for the exact validated range.
 It survives `stop_browser` while its retained frames remain available, but it does not survive a
 plugin/MCP restart or session-data deletion. On `evidence_invalidated`, run
 `resolve_temporal_range` (or `temporal_debug_bundle`) again and use the new handle.
 
-`list_source_frames` pages long ranges: pass `selection: {"selection":"resolved_order","offset":N}`
-and follow the returned continuation offset until it is absent; omitted counts state exactly what a
-page left out. `fetch_source_frames` stays exact — select specific frame ids discovered by listing. Copy the full `range` only when crossing MCP
+`list_source_frames` pages long ranges: keep `selection` as `{"selection":"resolved_order"}` and
+pass `offset` beside it at the top level of the request (`"offset": N`), following the returned
+`next_offset` until it is absent; omitted counts state exactly what a page left out. `fetch_source_frames` stays exact — select specific frame ids discovered by listing. Copy the full `range` only when crossing MCP
 process boundaries or preserving an exact external record. The handle never replaces artifact/video
 manifest provenance, ordered frame IDs, gap checks, or canonical evidence resource links.
+
+The bundle's first image is a storyboard whose tiles are placed where the picture changed, not
+evenly in time. A tile whose reasons include `transient_state` shows something neither the first
+nor the last frame shows (a flash, a toast, a half-rendered layout); `motion_extreme` is the
+furthest reach of something that moved and came back (an overshoot). Parts of the page that never
+stop moving (a spinner, a video, a canvas) are left out of that test, so they do not hide a rare
+change. `generate_region_filmstrip` places its tiles the same way inside its region, and prints
+each tile's position in the full source sequence. The views read up to 48 frames of the range to
+choose from; on a longer range, narrow the window around the moment or ask for a
+`difference_map` with `"sampling":"exhaustive"`, which marks every place and time that changed.
 
 The temporal bundle defaults artifact work to the visual epoch containing its effective anchor while retaining
 the complete resolved range and gaps. Use `{"epochs":"all"}` only when the investigation depends on a viewport,

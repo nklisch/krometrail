@@ -85,7 +85,7 @@ This is expected. The plugin does not bypass your agent harness's tool-approval 
 
 ## Krometrail cannot start another browser session
 
-One MCP server owns at most one active browser session. Ask the agent to stop the current controlled browser or detach from the current external browser before starting or attaching another one.
+Each browser slot of an MCP server owns at most one active browser session, and calls that name no slot share one. When two agents share a server, ask each to pass its own `browser_slot` name on every call: each then has an independent browser. Stop or detach only a browser the same agent started; stopping the shared one ends it for everyone using it.
 
 ## Attaching to Chrome or Electron fails
 

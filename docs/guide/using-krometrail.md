@@ -51,6 +51,20 @@ A typical investigation is short:
 
 These are choices, not mandatory stages. A current screenshot may be enough for a current-state question. Temporal evidence earns its keep when sequence and timing matter.
 
+## Where the browser opens
+
+By default the controlled browser opens no window on your screen. It runs headless with WebGL on your GPU, and falls back to software rendering when the GPU will not start. Nothing pops up while you work.
+
+Ask for something else when the task needs it:
+
+> Use a real browser window in a private desktop for this: I need the native file chooser to work.
+
+> Show me the browser on my screen while you reproduce it.
+
+The first runs a headed Chrome inside a private native-computer-use desktop (`display: "ncu"`), or on an invisible display (`display: "virtual"`). The second (`display: "desktop"`) is the only choice that opens a window on your own screen, and nothing falls back to it.
+
+When several agents work at once, each names its own browser with `browser_slot`, so one agent's tabs and its stop never touch another's.
+
 ## Test responsive and high-DPI layouts
 
 Ask the agent to use `set_viewport` when a reproduction depends on explicit CSS dimensions, device pixel ratio, mobile layout, or touch emulation. The override belongs to one browser target and survives navigation and managed reconnects. Ask it to clear the override when the test is finished; clearing restores the browser's native metrics.

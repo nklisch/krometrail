@@ -31,7 +31,11 @@ Modern `tools/list` returns an immutable, name-sorted catalogue in pages of at m
 192 KiB per serialized result. Follow `nextCursor` until it is absent. Cursors belong to the
 exact process and startup capability configuration; an invalid cursor requires restarting the
 listing without a cursor. Paging bounds individual responses, not the total tool context a host
-may load. Input/output schemas preserve their validation constraints. Both legacy versions receive the
+may load. Input schemas preserve their validation constraints. Every tool advertises one compact reply
+envelope as its output schema: it names each reply field and its type and no more, because the reply is a
+value a caller reads and never writes. The complete resolved range that follow-up temporal tools accept
+beside `range_handle` is advertised by reference (the object from an earlier reply, copied whole) and is
+still strictly validated when supplied. Both legacy versions receive the
 complete same catalogue in one response, without continuation or modern cache fields. Any supplied
 legacy cursor is invalid, including a modern cursor. Legacy aggregate schema overhead remains.
 The SDK-resolved version applies per request, not by client identity. An oversized modern descriptor
@@ -71,6 +75,17 @@ Krometrail can:
 - open an initial URL;
 - report browser, profile, target, and recording status;
 - close a controlled browser or detach without closing it.
+
+A managed launch states where the browser runs with `display`. The default, `headless_gpu`, opens no
+window anywhere: headless Chrome with WebGL on the real GPU, falling back to `headless` (software WebGL)
+when a probe shows the GPU will not start. `ncu` runs a real headed Chrome inside a private
+native-computer-use desktop that Krometrail creates and removes; `virtual` runs a headed Chrome on an
+invisible display; `desktop` is the only choice that opens a window on the user's own screen, and no
+failure of another choice falls back to it.
+
+Every tool accepts an optional `browser_slot` name. Each name owns an independent browser session,
+selected page and interaction history within one Krometrail process, so agents working at the same time
+do not move or stop each other's browser. Calls without a name share the default slot.
 
 By default, Krometrail launches an isolated reusable managed profile. A launched profile has independent cookies, storage, permissions, and login state. Attaching to an existing debug-enabled Chrome, selecting another named profile, or requesting a temporary profile is explicit. Krometrail does not modify the user’s default browser profile unless the user explicitly chooses an attach workflow.
 
@@ -608,6 +623,8 @@ The temporal-vision capability supports:
 
 A temporal debug bundle is the primary investigation entry point. Its artifact work defaults to the visual epoch containing the effective anchor while preserving the complete resolved range, gaps, and original epoch identity. `epochs: "all"` explicitly expands acquisition across geometry transitions; direct artifact generation remains all-epoch by default. The bundle contains a concise text summary, artifact references, source-frame references, provenance, resolved timing, capture-quality warnings, and a compact deterministic selection of errors, failed requests, navigation, and browser events nearest major visual changes. Focused tools provide source frames, region artifacts, individual artifact variants, verbose events, and pin controls for progressive detail.
 
+Tiled views place their tiles where the picture changed. A storyboard and a region filmstrip read a bounded number of frames of the range (more than they have tiles) and give tiles first to a frame that shows something neither the first nor the last frame shows (reason `transient_state`: a flash, a toast, a half-rendered layout) and to the furthest reach of something that moved and came back (reason `motion_extreme`: an overshoot). Areas that change in most frame-to-frame steps are left out of that test. The bundle's primary image is the storyboard. A bundle whose views could not be generated is a degraded reply that names the cause.
+
 Concise bundle responses publish one primary compact artifact handle/resource and exact selected-epoch, available/unavailable outcome, and omitted outcome/resource counts. Expanded responses publish compact handles and resources for every generated outcome. Full remains the widest tier but caps identifier enumeration: frame, event, and manifest identifier vectors are presented as bounded head slices with exact omitted counts, and the complete sets stay reachable through the range handle, paginated source-frame listings, canonical manifest resources, and deterministic re-resolution. Successful by-design bounded analyses carry structured sampling accounting (`sampling_mode`, analyzed and source frame counts) instead of a degradation warning; only an exhaustive request that exceeds its limits fails with `resource_limit_exceeded`. The primary artifact is inlined by default; `inline_images: false` retains the structured result and resource without reading pixels.
 
 Large images and raw frame collections are returned by file or MCP resource reference. The response may include a context-sized primary image for immediate model inspection. Request and response bodies are drill-down evidence rather than default bundle content.
@@ -669,6 +686,19 @@ succeed: browser-state failures may be retryable after reload or navigation,
 while a fixed resource ceiling is not made successful by repeating the same
 request. A pre-dispatch interaction failure may retain a context anchor for
 the target and operation, but it does not fabricate an interaction record.
+
+Retry advice is honest about actions. `retry: safe` promises that repeating the call cannot do harm, so
+only read operations say it. For every state-changing operation, no error, warning or error nested in the
+result says `safe`: the action may already have reached the page, and the reply directs the caller to
+observe the current state before acting again. Advice that names a recovery step is kept.
+
+A navigation reply keeps the facts a caller needs. A page that could not load names the browser's own
+network error (for example `net::ERR_NAME_NOT_RESOLVED`) with a plain reading of it; only that exact
+error-name shape is passed on. A server that does not answer before the navigation deadline is reported as
+that, with the load stopped. A navigation that became a download says so. A committed navigation reports
+the main document's HTTP status as `http_status` when the browser has one, and a status of 400 or above
+adds a `navigation_failed` warning, so the reply is degraded while the rendered error page stays
+available.
 
 Krometrail degrades explicitly:
 

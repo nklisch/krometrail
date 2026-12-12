@@ -275,6 +275,20 @@ A typical investigation is short:
 
 These are choices, not mandatory stages. A current screenshot may be enough for a current-state question. Temporal evidence earns its keep when sequence and timing matter.
 
+## Where the browser opens
+
+By default the controlled browser opens no window on your screen. It runs headless with WebGL on your GPU, and falls back to software rendering when the GPU will not start. Nothing pops up while you work.
+
+Ask for something else when the task needs it:
+
+> Use a real browser window in a private desktop for this: I need the native file chooser to work.
+
+> Show me the browser on my screen while you reproduce it.
+
+The first runs a headed Chrome inside a private native-computer-use desktop (`display: "ncu"`), or on an invisible display (`display: "virtual"`). The second (`display: "desktop"`) is the only choice that opens a window on your own screen, and nothing falls back to it.
+
+When several agents work at once, each names its own browser with `browser_slot`, so one agent's tabs and its stop never touch another's.
+
 ## Test responsive and high-DPI layouts
 
 Ask the agent to use `set_viewport` when a reproduction depends on explicit CSS dimensions, device pixel ratio, mobile layout, or touch emulation. The override belongs to one browser target and survives navigation and managed reconnects. Ask it to clear the override when the test is finished; clearing restores the browser's native metrics.
@@ -395,7 +409,7 @@ This is expected. The plugin does not bypass your agent harness's tool-approval 
 
 ## Krometrail cannot start another browser session
 
-One MCP server owns at most one active browser session. Ask the agent to stop the current controlled browser or detach from the current external browser before starting or attaching another one.
+Each browser slot of an MCP server owns at most one active browser session, and calls that name no slot share one. When two agents share a server, ask each to pass its own `browser_slot` name on every call: each then has an independent browser. Stop or detach only a browser the same agent started; stopping the shared one ends it for everyone using it.
 
 ## Attaching to Chrome or Electron fails
 
