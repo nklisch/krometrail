@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::{
     config::McpConfig,
-    response::{ResponseRequest, ToolResponse},
+    response::{ResourceRole, ResponseRequest, ToolResponseStatus},
 };
 
 pub(crate) fn projected_input_schema(base: Arc<JsonObject>) -> Result<Arc<JsonObject>> {
@@ -101,11 +101,12 @@ pub(crate) fn range_handle_input_schema(base: Arc<JsonObject>) -> Result<Arc<Jso
         .cloned()
         .ok_or_else(|| schema_error("generated range-handle schema is missing its property"))?;
     let mut root = (*base).clone();
-    root.get_mut("properties")
-        .unwrap()
-        .as_object_mut()
-        .unwrap()
-        .insert("range_handle".into(), handle_property);
+    let properties = root.get_mut("properties").unwrap().as_object_mut().unwrap();
+    properties.insert("range_handle".into(), handle_property);
+    // Every follow-up tool takes the handle a previous reply returned. The complete resolved
+    // range stays accepted and strictly validated, but spelling its structure out here cost
+    // about ten kilobytes in each of seven tools for a value a caller only ever copies.
+    properties.insert("range".into(), resolved_range_reference_schema());
     root.get_mut("required")
         .unwrap()
         .as_array_mut()
@@ -139,13 +140,66 @@ pub(crate) fn type_input_schema<T: schemars::JsonSchema>() -> Result<Arc<JsonObj
     )
 }
 
+/// What a caller passes instead of spelling out a resolved range: the object a previous reply
+/// returned, copied whole.
+fn resolved_range_reference_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "description": "The complete resolved range object from an earlier reply, copied whole (`result.range` of resolve_temporal_range, at expanded or full detail). Prefer `range_handle`; pass this only when no handle is available.",
+    })
+}
+
+/// The reply every tool gives, as a compact envelope.
+///
+/// Every tool advertises this schema, so its size is paid once per tool. The derived schema of
+/// [`crate::response::ToolResponse`] spells out each error code, image kind and resource field: about fourteen
+/// kilobytes, repeated for every tool, to describe a value a caller reads and never writes. The
+/// envelope names each field and its type and stops there. `tool_response_schema_tests` keeps
+/// it aligned with the type: the field names must match the derived schema, and real replies
+/// must validate against it.
 pub(crate) fn tool_response_schema(include_video_roles: bool) -> Result<Arc<JsonObject>> {
-    let mut value = serde_json::to_value(schemars::schema_for!(ToolResponse))
-        .map_err(|_| schema_error("generated tool response schema could not be serialized"))?;
+    let variants = |schema: schemars::Schema| -> Result<Value> {
+        serde_json::to_value(schema)
+            .ok()
+            .and_then(|value| value.get("enum").cloned())
+            .filter(Value::is_array)
+            .ok_or_else(|| schema_error("generated response enum schema has no variants"))
+    };
+    let statuses = variants(schemars::schema_for!(ToolResponseStatus))?;
+    let mut value = serde_json::json!({
+        "type": "object",
+        "description": "Every Krometrail tool replies with this envelope. `status` is the outcome, `result` holds the tool's own data, and `error` and each warning are objects with `code`, `message`, `retry` and `recovery`.",
+        "properties": {
+            "tool": {"type": "string"},
+            "status": {"type": "string", "enum": statuses},
+            "result": {"type": "object"},
+            "range_handle": {"type": ["string", "null"]},
+            "interaction": {"type": ["object", "null"]},
+            "warnings": {"type": "array", "items": {"type": "object", "required": ["code", "message"]}},
+            "images": {"type": "array", "items": {"type": "object", "required": ["role", "metadata"]}},
+            "resources": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["role", "uri", "name"],
+                    "properties": {"role": {"type": "string", "enum": variants(schemars::schema_for!(ResourceRole))?}},
+                },
+            },
+            "error": {"type": ["object", "null"]},
+            "diagnostics": {"type": ["object", "null"]},
+        },
+        "required": ["tool", "status", "result", "warnings", "images", "resources"],
+    });
     if !include_video_roles {
         filter_video_resource_roles(&mut value)?;
     }
     object_schema(value)
+}
+
+/// The derived schema of the reply type, kept for the alignment test.
+#[cfg(test)]
+fn derived_tool_response_schema() -> Value {
+    serde_json::to_value(schemars::schema_for!(crate::response::ToolResponse)).unwrap()
 }
 
 pub(crate) fn generated_input_schema(schema: schemars::Schema) -> Result<Arc<JsonObject>> {
@@ -984,5 +1038,76 @@ mod tests {
                 .find_map(|value| find_tagged_variant(value, tag, expected)),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tool_response_schema_tests {
+    use super::*;
+
+    #[test]
+    fn the_reply_envelope_names_exactly_the_fields_of_the_reply_type() {
+        let compact = tool_response_schema(true).unwrap();
+        let derived = derived_tool_response_schema();
+        let names = |properties: &Value| {
+            properties
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<BTreeSet<_>>()
+        };
+        assert_eq!(
+            names(&compact["properties"]),
+            names(&derived["properties"]),
+            "a field added to ToolResponse must be named in the compact envelope"
+        );
+        let required = |schema: &Value| {
+            schema
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|name| name.as_str().unwrap().to_owned())
+                .collect::<BTreeSet<_>>()
+        };
+        assert_eq!(
+            required(&compact["required"]),
+            required(&derived["required"])
+        );
+    }
+
+    #[test]
+    fn the_reply_envelope_stays_small_and_keeps_the_video_roles_apart() {
+        let stable = serde_json::to_string(&*tool_response_schema(false).unwrap()).unwrap();
+        let video = serde_json::to_string(&*tool_response_schema(true).unwrap()).unwrap();
+        // Paid once per tool: 52 tools at fourteen kilobytes each was most of the catalogue.
+        assert!(
+            stable.len() < 1_200,
+            "reply envelope grew to {} bytes",
+            stable.len()
+        );
+        assert!(!stable.contains("video"));
+        assert!(video.contains("\"video\"") && video.contains("video_manifest"));
+    }
+
+    #[test]
+    fn a_range_handle_tool_advertises_the_full_range_by_reference() {
+        let base = object_schema(serde_json::json!({
+            "type": "object",
+            "properties": {"range": {"type": "object", "properties": {"deep": {"type": "string"}}}},
+            "required": ["range"],
+        }))
+        .unwrap();
+        let schema = range_handle_input_schema(base).unwrap();
+        let range = &schema["properties"]["range"];
+        assert_eq!(range["type"], "object");
+        assert!(range.get("properties").is_none());
+        assert!(
+            range["description"]
+                .as_str()
+                .unwrap()
+                .contains("range_handle")
+        );
+        assert!(schema["properties"].get("range_handle").is_some());
     }
 }

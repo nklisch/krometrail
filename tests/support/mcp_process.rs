@@ -73,8 +73,18 @@ impl McpProcess {
             drop(gate_send);
             None
         };
+        // The paused modes test a response that cannot be written, so a response must be larger
+        // than the pipe and the reader's buffer hold. Shrinking both to their minimum keeps that
+        // true however small the tool catalogue becomes.
+        #[cfg(target_os = "linux")]
+        if paused {
+            use std::os::fd::AsRawFd;
+            // SAFETY: the descriptor is the child's stdout pipe, owned here for the whole call.
+            unsafe { libc::fcntl(stdout.as_raw_fd(), libc::F_SETPIPE_SZ, 4096) };
+        }
+        let reader_capacity = if paused { 1 } else { 8 * 1024 };
         let output = std::thread::spawn(move || {
-            let mut stdout = BufReader::new(stdout);
+            let mut stdout = BufReader::with_capacity(reader_capacity, stdout);
             match mode {
                 OutputMode::PauseAfterByte => {
                     let mut first = [0];

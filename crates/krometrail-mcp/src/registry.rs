@@ -2103,8 +2103,11 @@ mod tests {
                 }
             }
         }
+        // The floor fell from 400 when the complete resolved range left the advertised schemas:
+        // seven tools now take it by reference, and its enums are swept where the range type
+        // itself is tested.
         assert!(
-            enum_count > 400,
+            enum_count > 300,
             "schema sweep generated implausibly few string-enum cases: {enum_count}"
         );
         assert!(

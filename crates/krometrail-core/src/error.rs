@@ -152,8 +152,10 @@ pub struct ErrorContext {
 #[error("text must not be empty or whitespace-only")]
 pub struct EmptyTextError;
 
-/// A validated user-facing string. It prevents an error boundary from emitting
-/// an empty explanation or recovery action while preserving exact serde shape.
+/// Text that must not be empty or only whitespace.
+// This doc comment is the description every tool schema shows for a text argument, so it says
+// what a caller must supply. The type exists so an error boundary can never emit an empty
+// explanation or recovery action, while keeping the exact serde shape of a string.
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(transparent)]
 pub struct NonEmptyText(Box<str>);
