@@ -463,7 +463,7 @@ pub fn plan_region_filmstrip<F: Clone + Eq, M: Eq, G: Eq, P: AsRef<[u8]>>(
                 "resolved filmstrip region exceeds supported dimensions",
             )
         })?;
-    let selected_indices = select_indices(source.frames().len(), usize::from(tile_limit.get()));
+    let selected_indices = select_region_indices(source, resolved, usize::from(tile_limit.get()))?;
     let locator_frame_index = locator_frame_index.unwrap_or_else(|| {
         selected_indices
             .iter()
@@ -512,6 +512,38 @@ pub fn plan_region_filmstrip<F: Clone + Eq, M: Eq, G: Eq, P: AsRef<[u8]>>(
         tile_source_dimensions,
         omitted_frame_count,
     })
+}
+
+/// Choose which frames become tiles.
+///
+/// When the caller supplies more frames than tiles, the region is read in every frame, and
+/// evenly spaced tiles are moved onto the frames that show something the first and last do not
+/// (a flash, an overshoot). Evenly spaced tiles over a second and a half step past a 100 ms
+/// change; these do not. Where nothing stands out, and with no more frames than tiles, the
+/// choice is the even one, exactly as before.
+fn select_region_indices<F: Eq, M: Eq, G: Eq, P: AsRef<[u8]>>(
+    source: &FrameSequence<F, M, G, P>,
+    resolved: SignedPixelRect,
+    limit: usize,
+) -> Result<Vec<usize>> {
+    let frames = source.frames();
+    if frames.len() <= limit {
+        return Ok(select_indices(frames.len(), limit));
+    }
+    let (visible, _) = intersect_region(resolved, source.dimensions())?;
+    let Some(area) = visible else {
+        return Ok(select_indices(frames.len(), limit));
+    };
+    let grid = crate::states::Grid::for_area(area.width(), area.height());
+    let signatures = frames
+        .iter()
+        .map(|frame| crate::states::signature_from_rgba8(frame.pixels(), frame.dimensions(), area))
+        .collect::<Vec<_>>();
+    let standouts = crate::states::find_standouts(&signatures, grid);
+    Ok(crate::states::choose_indices(
+        select_indices(frames.len(), limit),
+        &standouts,
+    ))
 }
 
 fn resolve_region(region: RegionDefinition, source: PixelDimensions) -> Result<SignedPixelRect> {
@@ -957,7 +989,9 @@ where
     )?;
     let tile_dimensions =
         scaled_tile_dimensions(plan.tile_source_dimensions(), parameters.display_scale)?;
-    let (crop, _) = intersect_region(effective_region.rect(), source.dimensions())?;
+    // Tiles read source-image pixels, so the normalized crop is the plan's mapped source region.
+    // A viewport-space rectangle is only the same rectangle when the image and viewport match.
+    let (crop, _) = intersect_region(plan.resolved_source_region(), source.dimensions())?;
     // A fully outside region is rendered entirely as padding. Keep normalization bounded to a
     // single source pixel because draw_tile never reads normalized data for that tile.
     let crop = crop.unwrap_or(PixelRect::new(0, 0, 1, 1)?);
@@ -1502,6 +1536,7 @@ fn render_filmstrip<F: Display + Eq, M: Eq, G: Eq, P: AsRef<[u8]>>(
         &locator_normalized.frames()[0],
         source.dimensions(),
         plan,
+        source_position(source, plan.locator_frame_index()),
     )?;
     for (index, tile) in plan.tiles().iter().enumerate() {
         draw_tile(
@@ -1509,6 +1544,7 @@ fn render_filmstrip<F: Display + Eq, M: Eq, G: Eq, P: AsRef<[u8]>>(
             layout,
             index,
             tile,
+            source_position(source, tile.frame_index()),
             &normalized.frames()[index],
             normalized.source_crop(),
             parameters,
@@ -1594,12 +1630,26 @@ fn draw_header<F: Eq, M: Eq, G: Eq, P: AsRef<[u8]>>(
     )
 }
 
+/// The position a retained frame had in the complete source sequence. A caller that keeps only
+/// the selected frames in memory passes that provenance, and a label that printed the retained
+/// index instead would name the wrong source frame.
+fn source_position<F: Eq, M: Eq, G: Eq, P: AsRef<[u8]>>(
+    source: &FrameSequence<F, M, G, P>,
+    frame_index: usize,
+) -> usize {
+    source
+        .source_indices()
+        .and_then(|positions| positions.get(frame_index).copied())
+        .unwrap_or(frame_index)
+}
+
 fn draw_locator<F>(
     canvas: &mut Canvas,
     layout: FilmstripLayout,
     frame: &crate::NormalizedFrame<F>,
     source_dimensions: PixelDimensions,
     plan: &RegionFilmstripPlan<F>,
+    locator_source_position: usize,
 ) -> Result<()> {
     canvas.fill_rect(
         layout.locator_panel.x(),
@@ -1688,7 +1738,7 @@ fn draw_locator<F>(
         layout.locator_annotation.x() + 3,
         layout.locator_annotation.y() + 15,
         layout.locator_annotation.width().saturating_sub(6),
-        &format!("LOCATOR FRAME {}", plan.locator_frame_index()),
+        &format!("LOCATOR FRAME {locator_source_position}"),
         MUTED,
     )?;
     let outside_label = if outside.is_empty() {
@@ -1706,11 +1756,13 @@ fn draw_locator<F>(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_tile<F: Display>(
     canvas: &mut Canvas,
     layout: FilmstripLayout,
     index: usize,
     tile: &FilmstripTilePlan<F>,
+    tile_source_position: usize,
     frame: &crate::NormalizedFrame<F>,
     crop: PixelRect,
     parameters: &RegionFilmstripParameters,
@@ -1765,9 +1817,8 @@ fn draw_tile<F: Display>(
         annotation_y + 14,
         text_width,
         &format!(
-            "FRAME {} | SOURCE INDEX {}",
+            "FRAME {} | SOURCE INDEX {tile_source_position}",
             tile.frame_id(),
-            tile.frame_index()
         ),
         MUTED,
     )?;
@@ -1909,7 +1960,10 @@ fn region_pixel<F>(
         .and_then(|row| row.checked_add(usize::try_from(source_x.saturating_sub(crop.x())).ok()?))
         .and_then(|pixel| pixel.checked_mul(3))
         .ok_or_else(canvas_limit_error)?;
-    let linear = &frame.linear_rgb16()[index..index + 3];
+    let linear = frame
+        .linear_rgb16()
+        .get(index..index + 3)
+        .ok_or_else(canvas_limit_error)?;
     Ok((
         [linear[0], linear[1], linear[2]].map(crate::normalize::linear16_to_srgb8),
         false,
@@ -2746,6 +2800,133 @@ mod tests {
         .unwrap();
         assert_eq!(artifact.plan().tiles().len(), 3);
         assert!(!artifact.image().bytes().is_empty());
+    }
+
+    #[test]
+    fn tiles_go_to_a_flash_that_evenly_spaced_tiles_step_past() {
+        // Forty frames of a blank region; a block shows in frames 21 and 22 only. Eight evenly
+        // spaced tiles land on 0, 6, 11, 17, 22 or 23... by luck at best; the plan must hold it.
+        let dimensions = PixelDimensions::new(64, 48).unwrap();
+        let frames = (0..40_u32)
+            .map(|id| {
+                let mut pixels = vec![255_u8; dimensions.rgba8_byte_len().unwrap()];
+                if id == 21 || id == 22 {
+                    for row in 8..24 {
+                        for column in 16..48 {
+                            let offset = (row * 64 + column) * 4;
+                            pixels[offset..offset + 3].copy_from_slice(&[241, 196, 15]);
+                        }
+                    }
+                }
+                Frame::new(
+                    id,
+                    Timestamp::from_nanos(u64::from(id) * 16),
+                    dimensions,
+                    PixelFormat::Rgba8SrgbStraight,
+                    pixels.into_boxed_slice(),
+                )
+                .unwrap()
+            })
+            .collect();
+        let source = FrameSequence::new(
+            frames,
+            Vec::<Marker<u32>>::new(),
+            Vec::<DeclaredGap<u32>>::new(),
+            None,
+            None,
+        )
+        .unwrap();
+        let plan = plan_region_filmstrip(
+            &source,
+            RegionDefinition::FixedSourceImage {
+                rect: rect(0, 0, 64, 48),
+            },
+            Timestamp::ZERO,
+            FilmstripTileLimit::new(8).unwrap(),
+            None,
+        )
+        .unwrap();
+        let indexes = plan
+            .tiles()
+            .iter()
+            .map(FilmstripTilePlan::frame_index)
+            .collect::<Vec<_>>();
+        assert_eq!(indexes.len(), 8);
+        assert_eq!((indexes[0], indexes[7]), (0, 39));
+        assert!(
+            indexes.iter().any(|index| *index == 21 || *index == 22),
+            "the flash frames must be among the tiles: {indexes:?}"
+        );
+        assert!(indexes.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    #[test]
+    fn viewport_region_on_a_larger_source_image_renders_its_mapped_crop() {
+        // A page with a scrollbar, or a high-density display, records an image larger than its
+        // CSS viewport. The region is declared in viewport units and the tiles read the mapped
+        // source rectangle, so the normalized crop must be that mapped rectangle too.
+        let dimensions = PixelDimensions::new(96, 64).unwrap();
+        let source = sized_source(4, dimensions);
+        let mapping =
+            ViewportMapping::for_source(PixelDimensions::new(48, 32).unwrap(), dimensions);
+        let artifact = generate_region_filmstrip(
+            1_u32,
+            &source,
+            RegionFilmstripParameters::new(
+                RegionDefinition::FixedViewport {
+                    rect: rect(10, 6, 21, 13),
+                    mapping,
+                },
+                Timestamp::from_nanos(10),
+                FilmstripTileLimit::new(3).unwrap(),
+                Rgb8::new(0, 0, 0),
+                Rgb8::new(255, 0, 255),
+                IntegerScale::IDENTITY,
+                RegionFilmstripLabels::new("FILMSTRIP", "SOURCE").unwrap(),
+                RegionFilmstripRenderLimits::default(),
+            ),
+        )
+        .unwrap();
+        assert_eq!(artifact.plan().resolved_source_region().width(), 42);
+        assert_eq!(artifact.plan().resolved_source_region().height(), 26);
+        assert_eq!(artifact.plan().tiles().len(), 3);
+        assert!(!artifact.image().bytes().is_empty());
+    }
+
+    #[test]
+    fn tile_labels_name_positions_in_the_complete_source_sequence() {
+        // The caller keeps three of ten frames in memory; a label must still say which of the ten.
+        let retained = sized_source(3, PixelDimensions::new(8, 6).unwrap());
+        assert_eq!(source_position(&retained, 2), 2);
+        let retained = FrameSequence::new(
+            [0_u32, 4, 9]
+                .into_iter()
+                .map(|id| {
+                    Frame::new(
+                        id,
+                        Timestamp::from_nanos(u64::from(id) * 10),
+                        PixelDimensions::new(8, 6).unwrap(),
+                        PixelFormat::Rgba8SrgbStraight,
+                        vec![0; 8 * 6 * 4].into_boxed_slice(),
+                    )
+                    .unwrap()
+                })
+                .collect(),
+            Vec::<Marker<u32>>::new(),
+            Vec::<DeclaredGap<u32>>::new(),
+            None,
+            None,
+        )
+        .unwrap()
+        .with_source_provenance(
+            (0_u32..10).collect(),
+            vec![0, 4, 9],
+            crate::TimeRange::new(Timestamp::ZERO, Timestamp::from_nanos(90)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(source_position(&retained, 0), 0);
+        assert_eq!(source_position(&retained, 1), 4);
+        assert_eq!(source_position(&retained, 2), 9);
     }
 
     fn sized_source(

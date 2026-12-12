@@ -525,11 +525,13 @@ fn during_label<F>(selection: &StoryboardSelection<F>) -> &'static str {
         .selected_frames()
         .iter()
         .find(|frame| frame.frame_index() == selection.during_index());
-    if selected.is_some_and(|frame| {
-        frame
-            .reasons()
-            .contains(&SelectionReason::PeakBaselineChange)
-    }) {
+    let has =
+        |reason: SelectionReason| selected.is_some_and(|frame| frame.reasons().contains(&reason));
+    if has(SelectionReason::MotionExtreme) {
+        "DURING - FURTHEST REACH"
+    } else if has(SelectionReason::TransientState) {
+        "DURING - SEEN ONLY IN BETWEEN"
+    } else if has(SelectionReason::PeakBaselineChange) {
         "DURING - PEAK BASELINE CHANGE"
     } else if selection.during_index() != selection.before_index() {
         "DURING - FIRST POST ANCHOR"

@@ -123,6 +123,7 @@ mod provenance;
 mod render;
 mod select;
 mod sequence;
+mod states;
 
 pub use artifact::{EncodedImage, GeneratedArtifact};
 pub use difference_map::{

@@ -770,12 +770,16 @@ fn plan_for_generator(
     limits: ArtifactWorkLimits,
 ) -> Result<EpochPlan> {
     let generator_plan = match generator {
-        krometrail_core::ArtifactGeneratorRequest::Storyboard(request) => {
-            bounded_plan(plan, usize::from(request.tile_limit), None)
-        }
-        krometrail_core::ArtifactGeneratorRequest::RegionFilmstrip(request) => {
-            bounded_plan(plan, usize::from(request.tile_limit), request.locator)
-        }
+        krometrail_core::ArtifactGeneratorRequest::Storyboard(request) => bounded_plan(
+            plan,
+            tile_choice_frames(usize::from(request.tile_limit), plan, limits, true)?,
+            None,
+        ),
+        krometrail_core::ArtifactGeneratorRequest::RegionFilmstrip(request) => bounded_plan(
+            plan,
+            tile_choice_frames(usize::from(request.tile_limit), plan, limits, false)?,
+            request.locator,
+        ),
         krometrail_core::ArtifactGeneratorRequest::DifferenceMap(request) => {
             let effective_max_frames = analysis_effective_max_frames(plan, limits)?;
             if matches!(
@@ -868,6 +872,38 @@ fn plan_for_analysis_sampling(
             bounded_plan(plan, effective_max_frames, include_frame_id)
         }
     }
+}
+
+/// The most frames a tiled view looks at before it chooses its tiles.
+///
+/// A recording at sixty frames a second holds a 100 ms flash in six frames. A view that decodes
+/// only as many frames as it has tiles, evenly spaced, has already stepped past it before any
+/// choice is made. Looking at up to this many frames lets the generator put tiles where the
+/// picture changed. It is a bound on work, not a sampling rate: a short range is read whole.
+const TILE_CHOICE_FRAME_CAP: usize = 48;
+
+/// How many frames a storyboard or a region filmstrip may read to choose `tile_limit` tiles.
+///
+/// Never fewer than the tiles, never more than the cap, and never more than fit: decoded frames
+/// count against the decoded-byte limit, and a storyboard also holds every frame it reads
+/// normalized (six bytes a pixel), which it may use half of the normalized-byte limit for so
+/// that the other generators of the same request keep their room.
+fn tile_choice_frames(
+    tile_limit: usize,
+    plan: &EpochPlan,
+    limits: ArtifactWorkLimits,
+    holds_normalized_frames: bool,
+) -> Result<usize> {
+    let mut frames = analysis_effective_max_frames(plan, limits)?.min(TILE_CHOICE_FRAME_CAP);
+    if holds_normalized_frames {
+        let pixels = usize::try_from(
+            u64::from(plan.descriptor.image.width()) * u64::from(plan.descriptor.image.height()),
+        )
+        .map_err(|_| limit_error("storyboard frame size overflows"))?;
+        let per_frame = pixels.saturating_mul(6).max(1);
+        frames = frames.min(limits.max_normalized_bytes.get() / 2 / per_frame);
+    }
+    Ok(frames.max(tile_limit))
 }
 
 pub(crate) fn analysis_effective_max_frames(

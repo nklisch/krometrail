@@ -18,6 +18,11 @@ stable_registry! {
         FirstChange => "first_change",
         PeakBaselineChange => "peak_baseline_change",
         FinalFrame => "final_frame",
+        // The frame shows something neither the first nor the last frame shows: a flash, a
+        // toast, a half-rendered state.
+        TransientState => "transient_state",
+        // The changed area reaches furthest here, beyond where it ends: an overshoot.
+        MotionExtreme => "motion_extreme",
         MarkerBoundary => "marker_boundary",
         GapBoundary => "gap_boundary",
         LocalChangePeak => "local_change_peak",
@@ -338,9 +343,20 @@ impl<F: Eq> StoryboardSelection<F> {
             }
         }
         self.visual_summary.validate_local()?;
+        // "During" is the peak-baseline frame unless a frame that shows a state seen only in
+        // between, or a furthest reach, was chosen for it instead.
+        let during_is_standout = self.selected_frames.iter().any(|frame| {
+            frame.frame_index == self.during_index
+                && frame.reasons.iter().any(|reason| {
+                    matches!(
+                        reason,
+                        SelectionReason::TransientState | SelectionReason::MotionExtreme
+                    )
+                })
+        });
         if let Some(moment) = self.visual_summary.peak_baseline_change()
             && (moment.comparison().earlier_frame_index() != self.before_index
-                || moment.frame_index() != self.during_index)
+                || (moment.frame_index() != self.during_index && !during_is_standout))
         {
             return Err(VisionError::new(
                 ErrorCode::InvalidManifest,
@@ -511,6 +527,25 @@ pub fn select_storyboard_frames_with_analysis<F: Clone + Eq, M: Eq, G: Eq, P: As
         );
     }
 
+    // Frames a uniform or change-spaced fill would step past: a state seen only in between, and
+    // the furthest reach of a motion. They take tiles before the generic fill does, because a
+    // storyboard that omits them shows a clean transition where there was a flash or an
+    // overshoot.
+    let standouts = standout_frames(normalized);
+    for standout in &standouts {
+        admit_anchor(
+            standout.frame_index,
+            match standout.kind {
+                crate::states::StandoutKind::TransientState => SelectionReason::TransientState,
+                crate::states::StandoutKind::MotionExtreme => SelectionReason::MotionExtreme,
+            },
+            limit,
+            &mut selected,
+            &mut reasons,
+            &mut omitted,
+        );
+    }
+
     let mut boundary_roles = vec![Vec::<SelectionReason>::new(); frame_count];
     for marker in source.markers() {
         let index = source
@@ -581,11 +616,32 @@ pub fn select_storyboard_frames_with_analysis<F: Clone + Eq, M: Eq, G: Eq, P: As
         selected_frames,
         omitted_anchors: omitted.into_boxed_slice(),
         before_index: baseline,
-        during_index: peak.or(post_anchor).unwrap_or(baseline),
+        // "During" is what happened in between. When a frame shows something neither end
+        // shows, that frame is the answer; the frame furthest from the baseline is often just
+        // the last one, and repeats "after".
+        during_index: standouts
+            .iter()
+            .map(|standout| standout.frame_index)
+            .find(|index| selected[*index] && *index != baseline && *index != final_frame)
+            .or(peak)
+            .or(post_anchor)
+            .unwrap_or(baseline),
         after_index: final_frame,
         continuity_segment_count: analysis.segment_count,
         visual_summary,
     })
+}
+
+/// The frames that show a transient state or a motion extreme, strongest first.
+fn standout_frames<F>(normalized: &NormalizedSequence<F>) -> Vec<crate::states::Standout> {
+    let dimensions = normalized.dimensions();
+    let grid = crate::states::Grid::for_area(dimensions.width(), dimensions.height());
+    let signatures = normalized
+        .frames()
+        .iter()
+        .map(|frame| crate::states::signature_from_linear_rgb16(frame.linear_rgb16(), dimensions))
+        .collect::<Vec<_>>();
+    crate::states::find_standouts(&signatures, grid)
 }
 
 fn validate_alignment<F: Eq, M: Eq, G: Eq, P: AsRef<[u8]>>(
