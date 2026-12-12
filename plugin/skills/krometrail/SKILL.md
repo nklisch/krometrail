@@ -345,16 +345,18 @@ video tools, pass the handle instead of copying the full resolved range:
 ```
 
 Those tools require exactly one of `range_handle` or `range`; keep every other argument required by
-the tool schema. The schemas describe `range` only by reference: it is the complete resolved range
-object from an earlier reply, copied whole, and the handle is the normal choice. A handle is an immutable process-local convenience for the exact validated range.
+the tool schema. Pass the handle: no reply returns a complete resolved range (every detail level
+bounds or omits its frame identities), so a `range` copied out of a reply is refused. `range` is
+only for a complete value held from elsewhere. A handle is an immutable process-local convenience for the exact validated range.
 It survives `stop_browser` while its retained frames remain available, but it does not survive a
-plugin/MCP restart or session-data deletion. On `evidence_invalidated`, run
-`resolve_temporal_range` (or `temporal_debug_bundle`) again and use the new handle.
+plugin/MCP restart or session-data deletion. When a handle has expired or is unavailable, or on
+`evidence_invalidated`, run `resolve_temporal_range` (or `temporal_debug_bundle`) again and use
+the new handle.
 
 `list_source_frames` pages long ranges: keep `selection` as `{"selection":"resolved_order"}` and
 pass `offset` beside it at the top level of the request (`"offset": N`), following the returned
-`next_offset` until it is absent; omitted counts state exactly what a page left out. `fetch_source_frames` stays exact — select specific frame ids discovered by listing. Copy the full `range` only when crossing MCP
-process boundaries or preserving an exact external record. The handle never replaces artifact/video
+`next_offset` until it is absent; omitted counts state exactly what a page left out. `fetch_source_frames` stays exact — select specific frame ids discovered by listing. After an MCP process
+restart, resolve the range again: a handle does not carry over, and no reply holds a complete `range` to copy. The handle never replaces artifact/video
 manifest provenance, ordered frame IDs, gap checks, or canonical evidence resource links.
 
 The bundle's first image is a storyboard whose tiles are placed where the picture changed, not

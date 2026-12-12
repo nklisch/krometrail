@@ -105,7 +105,7 @@ pub(crate) fn range_handle_input_schema(base: Arc<JsonObject>) -> Result<Arc<Jso
     properties.insert("range_handle".into(), handle_property);
     // Every follow-up tool takes the handle a previous reply returned. The complete resolved
     // range stays accepted and strictly validated, but spelling its structure out here cost
-    // about ten kilobytes in each of seven tools for a value a caller only ever copies.
+    // about ten kilobytes in each of seven tools for a value no reply returns whole.
     properties.insert("range".into(), resolved_range_reference_schema());
     root.get_mut("required")
         .unwrap()
@@ -140,12 +140,16 @@ pub(crate) fn type_input_schema<T: schemars::JsonSchema>() -> Result<Arc<JsonObj
     )
 }
 
-/// What a caller passes instead of spelling out a resolved range: the object a previous reply
-/// returned, copied whole.
+/// The complete resolved range, named without spelling out its structure.
+///
+/// No reply returns a complete resolved range: every detail level bounds or omits its frame
+/// identities, so a range copied out of a reply is refused. The description therefore sends a
+/// caller to the handle, and to resolving again once the handle is gone. The complete value
+/// stays accepted from a caller that holds one from the domain itself.
 fn resolved_range_reference_schema() -> Value {
     serde_json::json!({
         "type": "object",
-        "description": "The complete resolved range object from an earlier reply, copied whole (`result.range` of resolve_temporal_range, at expanded or full detail). Prefer `range_handle`; pass this only when no handle is available.",
+        "description": "A complete resolved range value the caller already holds. A range shown in a reply is bounded and is not complete, so pass `range_handle` instead; when a handle has expired, call resolve_temporal_range again and use the new handle.",
     })
 }
 
@@ -154,9 +158,11 @@ fn resolved_range_reference_schema() -> Value {
 /// Every tool advertises this schema, so its size is paid once per tool. The derived schema of
 /// [`crate::response::ToolResponse`] spells out each error code, image kind and resource field: about fourteen
 /// kilobytes, repeated for every tool, to describe a value a caller reads and never writes. The
-/// envelope names each field and its type and stops there. `tool_response_schema_tests` keeps
-/// it aligned with the type: the field names must match the derived schema, and real replies
-/// must validate against it.
+/// envelope names each field and its type and stops there. `result` is an object from most
+/// tools and an array from a tool that lists (pages, managed profiles), and an object again when
+/// that tool fails, so every envelope allows both. `tool_response_schema_tests` keeps it aligned
+/// with the type: the field names must match the derived schema, and real replies, a list tool's
+/// empty list among them, must validate against it.
 pub(crate) fn tool_response_schema(include_video_roles: bool) -> Result<Arc<JsonObject>> {
     let variants = |schema: schemars::Schema| -> Result<Value> {
         serde_json::to_value(schema)
@@ -168,11 +174,11 @@ pub(crate) fn tool_response_schema(include_video_roles: bool) -> Result<Arc<Json
     let statuses = variants(schemars::schema_for!(ToolResponseStatus))?;
     let mut value = serde_json::json!({
         "type": "object",
-        "description": "Every Krometrail tool replies with this envelope. `status` is the outcome, `result` holds the tool's own data, and `error` and each warning are objects with `code`, `message`, `retry` and `recovery`.",
+        "description": "Every Krometrail tool replies with this envelope. `status` is the outcome, `result` holds the tool's own data (an array from a tool that lists), and `error` and each warning are objects with `code`, `message`, `retry` and `recovery`.",
         "properties": {
             "tool": {"type": "string"},
             "status": {"type": "string", "enum": statuses},
-            "result": {"type": "object"},
+            "result": {"type": ["object", "array"]},
             "range_handle": {"type": ["string", "null"]},
             "interaction": {"type": ["object", "null"]},
             "warnings": {"type": "array", "items": {"type": "object", "required": ["code", "message"]}},
@@ -1091,6 +1097,60 @@ mod tool_response_schema_tests {
     }
 
     #[test]
+    fn a_tool_that_lists_validates_with_an_empty_list_and_with_a_failure() {
+        let schema = Value::Object((*tool_response_schema(false).unwrap()).clone());
+        let validator = jsonschema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .build(&schema)
+            .unwrap();
+        let reply = |mapped: crate::response::MappedResult| {
+            crate::response::into_call_tool_result(mapped, &[])
+                .unwrap()
+                .structured_content
+                .unwrap()
+        };
+        let profiles = reply(
+            crate::response::map_lifecycle_result(
+                "list_managed_profiles",
+                Vec::<krometrail_core::ManagedProfileSummary>::new(),
+            )
+            .unwrap(),
+        );
+        assert_eq!(profiles["result"], serde_json::json!([]));
+        let pages = reply(
+            crate::response::map_operation_result(
+                "list_pages",
+                krometrail_core::BrowserOperationResult::ListPages(Box::default()),
+            )
+            .unwrap(),
+        );
+        assert_eq!(pages["result"], serde_json::json!([]));
+        let failure = crate::response::visible_error(
+            "list_managed_profiles",
+            KrometrailError::new(
+                ErrorCode::InvalidInput,
+                NonEmptyText::new("fixture invalid input").unwrap(),
+            ),
+        )
+        .structured_content
+        .unwrap();
+        assert!(failure["result"].is_object());
+        for (name, value) in [
+            ("an empty profile inventory", &profiles),
+            ("an empty page list", &pages),
+            ("a failed list", &failure),
+        ] {
+            if let Err(error) = validator.validate(value) {
+                panic!("{name} does not validate against the advertised reply schema: {error}");
+            }
+        }
+        // The envelope still refuses a result that is neither.
+        let mut scalar = profiles.clone();
+        scalar["result"] = serde_json::json!("text");
+        assert!(validator.validate(&scalar).is_err());
+    }
+
+    #[test]
     fn a_range_handle_tool_advertises_the_full_range_by_reference() {
         let base = object_schema(serde_json::json!({
             "type": "object",
@@ -1102,12 +1162,12 @@ mod tool_response_schema_tests {
         let range = &schema["properties"]["range"];
         assert_eq!(range["type"], "object");
         assert!(range.get("properties").is_none());
-        assert!(
-            range["description"]
-                .as_str()
-                .unwrap()
-                .contains("range_handle")
-        );
+        // No reply returns a complete range, so the text must send a caller to the handle and to
+        // resolving again, and must never name a reply field to copy.
+        let description = range["description"].as_str().unwrap();
+        assert!(description.contains("pass `range_handle` instead"));
+        assert!(description.contains("resolve_temporal_range again"));
+        assert!(!description.contains("result.range") && !description.contains("copied"));
         assert!(schema["properties"].get("range_handle").is_some());
     }
 }

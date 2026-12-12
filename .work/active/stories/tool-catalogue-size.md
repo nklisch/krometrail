@@ -30,13 +30,16 @@ Measured in the agent stress pass on 1.7.1, over the wire with the legacy single
 
 ## What changed
 
+- **A list is a valid result.** The envelope allows `result` to be an object or an array: `list_pages` and
+  `list_managed_profiles` return an array, and an object again when they fail.
 - **One compact reply envelope.** Every tool advertised the full derived schema of the reply type: each error code,
   image kind and resource field, repeated 52 times, for a value a caller reads and never writes. Tools now advertise
   an envelope that names each field and its type. `schema::tool_response_schema_tests` keeps it aligned with the
   type: the field names and required list must equal the derived schema's.
 - **The resolved range by reference.** Seven follow-up tools spelled out the complete resolved range beside
-  `range_handle`, about ten kilobytes each. They now describe `range` as "the object from an earlier reply, copied
-  whole". The value is still accepted and strictly validated.
+  `range_handle`, about ten kilobytes each. They now name `range` without its structure and direct a caller to
+  `range_handle`, and to resolving again when a handle has expired, because no reply returns a complete range.
+  The value is still accepted and strictly validated.
 - **Text arguments say what to supply.** The description of every text argument was the internal comment of the
   validated-string type ("…prevents an error boundary from emitting an empty explanation…"), 300 times in the
   catalogue. It is now "Text that must not be empty or only whitespace."

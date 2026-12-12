@@ -34,8 +34,9 @@ listing without a cursor. Paging bounds individual responses, not the total tool
 may load. Input schemas preserve their validation constraints. Every tool advertises one compact reply
 envelope as its output schema: it names each reply field and its type and no more, because the reply is a
 value a caller reads and never writes. The complete resolved range that follow-up temporal tools accept
-beside `range_handle` is advertised by reference (the object from an earlier reply, copied whole) and is
-still strictly validated when supplied. Both legacy versions receive the
+beside `range_handle` is advertised by name only and is still strictly validated when supplied. No reply
+returns that value complete, so the schema directs a caller to pass `range_handle` and to resolve the range
+again when a handle has expired. Both legacy versions receive the
 complete same catalogue in one response, without continuation or modern cache fields. Any supplied
 legacy cursor is invalid, including a modern cursor. Legacy aggregate schema overhead remains.
 The SDK-resolved version applies per request, not by client identity. An oversized modern descriptor
