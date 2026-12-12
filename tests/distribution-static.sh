@@ -91,6 +91,20 @@ for asset in "${assets[@]}"; do
 	require_text "$RELEASE" "dist/$asset"
 done
 
+# The two macOS assets execute on native runners. Browser qualification
+# must use the same Apple Silicon image as the release build.
+bun -e '
+  const jobs = async name => Bun.YAML.parse(await Bun.file(process.argv[1] + "/" + name + ".yml").text()).jobs;
+  const rows = (await jobs("release")).build.strategy.matrix.include;
+  const runner = target => rows.find(row => row.target === target)?.runner;
+  const arm = runner("aarch64-apple-darwin");
+  if (arm !== "macos-15" || runner("x86_64-apple-darwin") !== "macos-15-intel")
+    throw Error("macOS release targets require native Apple Silicon and Intel runners");
+  if ((await jobs("cdp-transport-gate"))["macos-qualification"]["runs-on"] !== arm ||
+      !(await jobs("mcp-qualification")).qualify.strategy.matrix.runner.includes(arm))
+    throw Error("browser qualification must match the Apple Silicon release image");
+' "$ROOT/.github/workflows"
+
 # Linux release rows must be target-triple explicit musl builds. A GNU target
 # would make the binary's glibc minimum depend on the runner image, so reject
 # both the old rows and any future reintroduction of rolling-runner output.

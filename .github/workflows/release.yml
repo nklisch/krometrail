@@ -69,7 +69,7 @@ jobs:
             target: x86_64-apple-darwin
             asset: krometrail-darwin-x64
             extension: ""
-          - runner: macos-14
+          - runner: macos-15
             target: aarch64-apple-darwin
             asset: krometrail-darwin-arm64
             extension: ""
