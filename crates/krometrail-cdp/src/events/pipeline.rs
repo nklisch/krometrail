@@ -47,7 +47,6 @@ struct PipelineInner {
     pending_bytes: AtomicUsize,
     dropped_count: AtomicU64,
     persisted_count: AtomicU64,
-    drain_failed: AtomicBool,
     state: Mutex<CollectionState>,
 }
 
@@ -149,7 +148,6 @@ impl EventPipeline {
                 pending_bytes: AtomicUsize::new(0),
                 dropped_count: AtomicU64::new(0),
                 persisted_count: AtomicU64::new(0),
-                drain_failed: AtomicBool::new(false),
                 state: Mutex::new(CollectionState {
                     status,
                     unavailable: BTreeSet::new(),
@@ -304,7 +302,9 @@ impl EventPipeline {
             targets.remove(&target_id).expect("registered target")
         };
         let writer = target.writer.lock().expect("event writer lock").take();
-        let complete = match writer {
+        // A cancelled writer accounts for its own unconfirmed events. A
+        // retired target cannot make later drains on other targets fail.
+        match writer {
             Some(mut writer) => {
                 let _guard = AbortWriter(writer.abort_handle());
                 tokio::time::timeout_at(deadline, &mut writer)
@@ -312,12 +312,7 @@ impl EventPipeline {
                     .is_ok_and(|result| result.unwrap_or(false))
             }
             None => target.ingress.pending_gap_count() == 0,
-        };
-        if !complete {
-            self.inner.drain_failed.store(true, Ordering::Release);
-            self.inner.mark_failed();
         }
-        complete
     }
 
     pub(super) async fn shutdown(&self, deadline: tokio::time::Instant) -> bool {
@@ -329,7 +324,7 @@ impl EventPipeline {
             .iter()
             .map(|(target_id, target)| (*target_id, target.ingress.generation()))
             .collect();
-        let mut complete = !self.inner.drain_failed.load(Ordering::Acquire);
+        let mut complete = true;
         for (target_id, generation) in targets {
             complete &= self.stop_target(target_id, generation, deadline).await;
         }
@@ -1337,6 +1332,55 @@ mod tests {
             pipeline.status().state,
             BrowserEventCollectionStatus::Degraded
         );
+    }
+
+    #[tokio::test]
+    async fn an_expired_retirement_preserves_live_writers_and_reports_loss() {
+        let blocked_target = target(31);
+        let sink = SelectiveGateSink::new(blocked_target);
+        let pipeline = EventPipeline::new(
+            SessionId::from_uuid(Uuid::from_u128(30)),
+            SessionOrigin::new(ObservedTime::from_nanos(0)),
+            Arc::new(TestClock(AtomicU64::new(0))),
+            Arc::new(TestIds(AtomicU64::new(0))),
+            Some(sink.clone() as Arc<dyn BrowserEventSink>),
+            BrowserEventConfig::default(),
+        )
+        .unwrap();
+        pipeline.mark_operational();
+        let generation = TargetGeneration {
+            connection: 1,
+            attachment: 1,
+        };
+        let ingress = pipeline.begin_target(blocked_target, generation).unwrap();
+        assert_eq!(
+            ingress.submit_payload(generation, ObservedTime::from_nanos(1), None, payload()),
+            SubmitOutcome::Accepted
+        );
+        sink.wait_until_blocked().await;
+        assert!(
+            !pipeline
+                .stop_target(blocked_target, generation, tokio::time::Instant::now())
+                .await
+        );
+        tokio::task::yield_now().await;
+        assert_eq!(pipeline.status().dropped_count, 1);
+        assert_eq!(
+            pipeline.status().state,
+            BrowserEventCollectionStatus::Operational
+        );
+        let other = pipeline.begin_target(target(32), generation).unwrap();
+        assert_eq!(
+            other.submit_payload(generation, ObservedTime::from_nanos(2), None, payload()),
+            SubmitOutcome::Accepted
+        );
+        sink.wait_until_persisted(target(32)).await;
+        assert!(
+            pipeline
+                .shutdown(tokio::time::Instant::now() + Duration::from_secs(1))
+                .await
+        );
+        assert_eq!(pipeline.status().persisted_count, 1);
     }
 
     #[tokio::test]

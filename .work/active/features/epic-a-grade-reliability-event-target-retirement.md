@@ -25,3 +25,9 @@ page under a two-page limit. It verifies all final events, rejection of a third
 live page, stale and duplicate closes and zero reserved bytes. Existing tests
 cover failed and blocked writes. The page lifecycle test verifies cleanup of
 the specific unattached target and preserves the original interaction ID.
+
+A retired writer that exceeds its deadline reports loss through the dropped
+event count. Its timeout no longer poisons later drains on other tabs.
+The isolation test blocks one writer, retires it, writes another event on
+a different target and verifies successful shutdown. A timeout during
+shutdown itself still returns an incomplete drain.
