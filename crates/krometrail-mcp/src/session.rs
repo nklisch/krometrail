@@ -21,6 +21,8 @@ pub struct BrowserSessionOwner {
     active: Arc<Mutex<Option<Arc<dyn BrowserSessionPort>>>>,
     projected_snapshots: Arc<Mutex<ProjectedSnapshotMemory>>,
     closing: Arc<AtomicBool>,
+    named: Arc<std::sync::Mutex<HashMap<String, Arc<BrowserSessionOwner>>>>,
+    identity: Arc<std::sync::Mutex<Option<krometrail_core::SessionId>>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -65,10 +67,39 @@ impl BrowserSessionOwner {
     pub fn new(connector: Arc<dyn BrowserConnector>) -> Self {
         Self {
             connector,
+            named: Arc::default(),
+            identity: Arc::default(),
             closing: Arc::new(AtomicBool::new(false)),
             active: Arc::new(Mutex::new(None)),
             projected_snapshots: Arc::new(Mutex::new(ProjectedSnapshotMemory::default())),
         }
+    }
+
+    // The server holds the default owner. Each named owner shares the connector
+    // and shutdown fence, but has its own lifecycle lock and snapshot memory.
+    pub(crate) fn named(&self, name: &str) -> Arc<Self> {
+        let mut slots = self.named.lock().expect("browser slot registry");
+        slots.retain(|_, owner| {
+            Arc::strong_count(owner) > 1
+                || !owner.active.try_lock().is_ok_and(|active| active.is_none())
+        });
+        Arc::clone(slots.entry(name.to_owned()).or_insert_with(|| {
+            Arc::new(Self {
+                closing: Arc::clone(&self.closing),
+                ..Self::new(Arc::clone(&self.connector))
+            })
+        }))
+    }
+
+    // Resource URIs and retained geometry requests carry the real session id
+    // instead of a caller's slot name. Do not wait on unrelated launches.
+    fn by_session(&self, id: krometrail_core::SessionId) -> Option<Arc<Self>> {
+        self.named
+            .lock()
+            .expect("browser slot registry")
+            .values()
+            .find(|owner| *owner.identity.lock().expect("browser identity") == Some(id))
+            .cloned()
     }
 
     pub(crate) async fn observe_post_action(
@@ -111,6 +142,7 @@ impl BrowserSessionOwner {
                     // The supervisor has already completed its terminal cleanup. Dropping the
                     // ended owner releases the singleton slot so the next start can proceed.
                     active.take();
+                    self.clear_identity().await;
                 }
                 Ok(_) | Err(_) => {
                     return Err(lifecycle_error(
@@ -130,6 +162,8 @@ impl BrowserSessionOwner {
             self.ensure_open()?;
             return status;
         }
+        *self.identity.lock().expect("browser identity") =
+            status.as_ref().ok().map(|s| s.session_id);
         *active = Some(session);
         status
     }
@@ -159,16 +193,26 @@ impl BrowserSessionOwner {
         &self,
         request: krometrail_core::ReadManagedDownloadRequest,
     ) -> Result<krometrail_core::ManagedDownloadRead> {
-        let session = self.active.lock().await.clone().ok_or_else(|| {
-            KrometrailError::new(
-                ErrorCode::NotFound,
-                NonEmptyText::new("managed download resource is unavailable").unwrap(),
-            )
-            .with_recovery(
-                NonEmptyText::new("list completed downloads in the active managed browser session")
+        let named = self.by_session(request.session_id);
+        let session = named
+            .as_deref()
+            .unwrap_or(self)
+            .active
+            .lock()
+            .await
+            .clone()
+            .ok_or_else(|| {
+                KrometrailError::new(
+                    ErrorCode::NotFound,
+                    NonEmptyText::new("managed download resource is unavailable").unwrap(),
+                )
+                .with_recovery(
+                    NonEmptyText::new(
+                        "list completed downloads in the active managed browser session",
+                    )
                     .unwrap(),
-            )
-        })?;
+                )
+            })?;
         session.read_managed_download(request).await
     }
 
@@ -183,6 +227,7 @@ impl BrowserSessionOwner {
         // The slot and transition stay owned until stop finishes; a new start cannot race it.
         let outcome = session.stop().await?;
         active.take();
+        self.clear_identity().await;
         Ok(outcome)
     }
 
@@ -192,12 +237,33 @@ impl BrowserSessionOwner {
 
     pub async fn shutdown(&self) -> Result<()> {
         self.begin_shutdown();
+        let slots = self
+            .named
+            .lock()
+            .expect("browser slot registry")
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        let owners = std::iter::once(self).chain(slots.iter().map(Arc::as_ref));
+        futures_util::future::join_all(owners.map(Self::shutdown_one))
+            .await
+            .into_iter()
+            .collect()
+    }
+
+    async fn clear_identity(&self) {
+        *self.identity.lock().expect("browser identity") = None;
+        self.projected_snapshots.lock().await.entries.clear();
+    }
+
+    async fn shutdown_one(&self) -> Result<()> {
         let mut active = self.active.lock().await;
         let Some(session) = active.as_ref() else {
             return Ok(());
         };
         session.stop().await?;
         active.take();
+        self.clear_identity().await;
         Ok(())
     }
 
@@ -270,7 +336,8 @@ impl CurrentReferenceGeometry for BrowserSessionOwner {
         request: CurrentReferenceGeometryRequest,
     ) -> PortFuture<'_, Result<ResolvedReferenceGeometry>> {
         Box::pin(async move {
-            let session = self.active_session().await?;
+            let named = self.by_session(request.session_id);
+            let session = named.as_deref().unwrap_or(self).active_session().await?;
             session.as_ref().current_reference_geometry(request).await
         })
     }
@@ -471,6 +538,50 @@ mod tests {
         let mut status = status();
         status.state = krometrail_core::BrowserSessionState::Ended;
         status
+    }
+
+    #[tokio::test]
+    async fn independent_slots_keep_selection_and_stop_ownership_separate() {
+        let session = Arc::new(FakeSession {
+            status: status(),
+            execute_calls: AtomicUsize::new(0),
+            stop_calls: AtomicUsize::new(0),
+            stop_gate: None,
+            status_error: false,
+        });
+        let owner = BrowserSessionOwner::new(Arc::new(FakeConnector {
+            session: session.clone(),
+            connect_calls: AtomicUsize::new(0),
+        }));
+        let a = owner.named("a");
+        let b = owner.named("b");
+        let (first, second) = tokio::join!(
+            a.start(LaunchBrowser::default()),
+            b.start(LaunchBrowser::default())
+        );
+        first.unwrap();
+        second.unwrap();
+        assert!(owner.status().await.is_err());
+        assert!(
+            owner
+                .named("a")
+                .start(LaunchBrowser::default())
+                .await
+                .is_err()
+        );
+        a.stop().await.unwrap();
+        assert!(a.status().await.is_err());
+        assert!(owner.named("b").status().await.is_ok());
+        owner.shutdown().await.unwrap();
+        assert_eq!(session.stop_calls.load(Ordering::SeqCst), 2);
+        assert!(b.status().await.is_err());
+        assert!(
+            owner
+                .named("c")
+                .start(LaunchBrowser::default())
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

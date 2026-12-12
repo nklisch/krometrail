@@ -52,7 +52,18 @@ impl KrometrailMcpServer {
             Arc::clone(&sessions),
         )?);
         let diagnostics = dependencies.diagnostics.clone();
-        let catalogue = Arc::new(crate::catalogue::Catalogue::new(router.list_all()));
+        let mut tools = router.list_all();
+        for tool in &mut tools {
+            let schema = Arc::make_mut(&mut tool.input_schema);
+            let properties = schema
+                .entry("properties")
+                .or_insert_with(|| serde_json::json!({}));
+            properties["browser_slot"] = serde_json::json!({
+                "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "description": "Use one name across start, actions and stop for an independent browser."
+            });
+        }
+        let catalogue = Arc::new(crate::catalogue::Catalogue::new(tools));
         let server = Self {
             sessions,
             catalogue,
@@ -263,7 +274,7 @@ impl KrometrailMcpServer {
 impl KrometrailMcpServer {
     async fn call_tool_owned(
         &self,
-        request: CallToolRequestParams,
+        mut request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> std::result::Result<CallToolResponse, ErrorData> {
         let correlation_id = Uuid::new_v4().to_string();
@@ -286,8 +297,19 @@ impl KrometrailMcpServer {
         );
         async {
             let mut result = if known {
+                let mut scoped = self.clone();
+                if let Some(arguments) = request.arguments.as_mut()
+                    && let Some(slot) = arguments.remove("browser_slot") {
+                    let name = slot.as_str().filter(|value| {
+                        (1..=64).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                    }).ok_or_else(|| ErrorData::invalid_params("browser_slot must be 1 to 64 letters, digits, underscores or hyphens.", None))?;
+                    scoped.sessions = self.sessions.named(name);
+                    if request.name == "start_browser" {
+                        arguments.entry("profile").or_insert_with(|| serde_json::json!("temporary"));
+                    }
+                }
                 self.router
-                    .call(ToolCallContext::new(self, request, context))
+                    .call(ToolCallContext::new(&scoped, request, context))
                     .await
             } else {
                 Err(ErrorData::invalid_params(
