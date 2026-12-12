@@ -199,10 +199,10 @@ impl PageControl {
             .race(
                 state.connection_generation,
                 bound.target_id,
-                transport.send_raw(
+                transport.send_navigation(
                     &CommandScope::Session(bound.transport_session.clone()),
-                    "Page.navigate",
                     json!({"url": request.url.as_str()}),
+                    request.timeout_ms,
                 ),
             )
             .await

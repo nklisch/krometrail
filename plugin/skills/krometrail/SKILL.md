@@ -137,7 +137,7 @@ or use `{"focus":"foreground"}` when the user wants automatic tab switching.
   `activate_page`, `close_page`
 - Current state: `inspect_page`, `query_page`, `snapshot_page`, `take_screenshot`, `observe_live`, `evaluate_page`
 - Context detail: `list_frames`, `list_page_assets`
-- Navigation: `navigate_page`, `reload_page`, `go_back`, `go_forward`
+- Navigation tools include `navigate_page`, `reload_page`, `go_back` and `go_forward`. On `navigate_page`, `timeout_ms` sets the server response deadline from 1 to 60000 ms. The default is 12000 ms. Try 30000 for a server that compiles on first load.
 - Interaction: `click`, `fill`, `press_keys`, `select_option`, `hover`, `drag`, `scroll`,
   `upload_files`, `handle_dialog`, `wait`, `batch`
 - Responsive state: `set_viewport` applies ergonomic presets or custom target-scoped metrics, or restores browser defaults

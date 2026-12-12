@@ -83,6 +83,14 @@ pub trait CdpTransport: Send + Sync {
         method: &str,
         params: serde_json::Value,
     ) -> TransportFuture<'_, Result<serde_json::Value, TransportError>>;
+    fn send_navigation(
+        &self,
+        scope: &CommandScope,
+        params: serde_json::Value,
+        _timeout_ms: Option<u64>,
+    ) -> TransportFuture<'_, Result<serde_json::Value, TransportError>> {
+        self.send_raw(scope, "Page.navigate", params)
+    }
     fn subscribe_named(
         &self,
         scope: &CommandScope,

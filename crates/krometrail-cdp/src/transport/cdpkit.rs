@@ -72,7 +72,7 @@ impl CdpkitTransportFactory {
                 map_error(error)
             })?;
             let command_timeout = timeout.unwrap_or(Duration::from_secs(30));
-            cdp.set_command_timeout(command_timeout.max(NAVIGATION_TIMEOUT));
+            cdp.set_command_timeout(command_timeout.max(Duration::from_secs(60)));
             Ok(Arc::new(CdpkitTransport {
                 cdp: Arc::new(cdp),
                 command_timeout,
@@ -106,12 +106,13 @@ impl CdpkitTransport {
     }
 }
 
-impl CdpTransport for CdpkitTransport {
-    fn send_raw(
+impl CdpkitTransport {
+    fn send_command(
         &self,
         scope: &CommandScope,
         method: &str,
         params: serde_json::Value,
+        navigation_timeout: Duration,
     ) -> TransportFuture<'_, Result<serde_json::Value, TransportError>> {
         let invalid = method.trim().is_empty();
         let method = method.to_owned();
@@ -140,19 +141,22 @@ impl CdpTransport for CdpkitTransport {
                     map_error(error)
                 })
             });
-            if !navigation {
-                return match tokio::time::timeout(self.command_timeout, &mut command).await {
-                    Ok(response) => response,
-                    Err(_) => {
-                        // cdpkit removes pending ids on its own timeout. Let the
-                        // already-dispatched command drain without replaying it.
-                        tokio::spawn(command);
-                        Err(TransportError::Timeout)
-                    }
-                };
-            }
-            let response = command.await;
-            if matches!(response, Err(TransportError::Timeout))
+            let timeout = if navigation {
+                navigation_timeout
+            } else {
+                self.command_timeout
+            };
+            let response = match tokio::time::timeout(timeout, &mut command).await {
+                Ok(response) => response,
+                Err(_) => {
+                    // cdpkit removes pending ids on its own timeout. Let the
+                    // already-dispatched command drain without replaying it.
+                    tokio::spawn(command);
+                    Err(TransportError::Timeout)
+                }
+            };
+            if navigation
+                && matches!(response, Err(TransportError::Timeout))
                 && let CommandScope::Session(session) = scope
             {
                 let target = self.cdp.owned_session(session.as_str());
@@ -169,6 +173,36 @@ impl CdpTransport for CdpkitTransport {
             }
             response
         })
+    }
+}
+
+impl CdpTransport for CdpkitTransport {
+    fn send_raw(
+        &self,
+        scope: &CommandScope,
+        method: &str,
+        params: serde_json::Value,
+    ) -> TransportFuture<'_, Result<serde_json::Value, TransportError>> {
+        self.send_command(scope, method, params, NAVIGATION_TIMEOUT)
+    }
+
+    fn send_navigation(
+        &self,
+        scope: &CommandScope,
+        params: serde_json::Value,
+        timeout_ms: Option<u64>,
+    ) -> TransportFuture<'_, Result<serde_json::Value, TransportError>> {
+        if timeout_ms.is_some_and(|ms| !(1..=60_000).contains(&ms)) {
+            return Box::pin(std::future::ready(Err(TransportError::InvalidInput)));
+        }
+        self.send_command(
+            scope,
+            "Page.navigate",
+            params,
+            timeout_ms
+                .map(Duration::from_millis)
+                .unwrap_or(NAVIGATION_TIMEOUT),
+        )
     }
 
     fn subscribe_named(
@@ -293,7 +327,7 @@ mod tests {
         let cdp = CDP::connect_ws(&format!("ws://{address}/devtools/browser/test"))
             .await
             .unwrap();
-        cdp.set_command_timeout(Duration::from_millis(250));
+        cdp.set_command_timeout(Duration::from_secs(60));
         let transport = CdpkitTransport {
             cdp: Arc::new(cdp),
             command_timeout: Duration::from_secs(1),
@@ -301,7 +335,7 @@ mod tests {
         let scope = CommandScope::session("one").unwrap();
         assert_eq!(
             transport
-                .send_raw(&scope, "Page.navigate", json!({}))
+                .send_navigation(&scope, json!({}), Some(250))
                 .await
                 .unwrap_err(),
             TransportError::Timeout

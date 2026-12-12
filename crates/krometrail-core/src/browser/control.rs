@@ -240,12 +240,32 @@ pub struct NavigatePageRequest {
     #[serde(default)]
     pub target: PageSelection,
     pub url: NonEmptyText,
+    /// Time in milliseconds to wait for the server's response, default 12000.
+    #[serde(
+        default,
+        deserialize_with = "navigation_timeout_ms",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Option<u64>", range(min = 1_u64, max = 60_000_u64))]
+    pub timeout_ms: Option<u64>,
+}
+
+fn navigation_timeout_ms<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<u64>, D::Error> {
+    match Option::<u64>::deserialize(d)? {
+        value @ (Some(1..=60_000) | None) => Ok(value),
+        _ => Err(serde::de::Error::custom(
+            "timeout_ms must be 1 through 60000",
+        )),
+    }
 }
 
 impl NavigatePageRequest {
     pub fn new(target: PageSelection, url: impl Into<String>) -> Result<Self> {
         Ok(Self {
             target,
+            timeout_ms: None,
             url: NonEmptyText::new(url.into())
                 .map_err(|_| invalid("navigation URL must not be empty"))?,
         })
@@ -599,6 +619,18 @@ mod tests {
         value["effective_display"] = serde_json::Value::Null;
         value["selected_target_id"] = serde_json::json!(id(1));
         assert!(serde_json::from_value::<BrowserStatus>(value).is_err());
+    }
+
+    #[test]
+    fn navigation_timeout_is_bounded_at_the_wire() {
+        let parse = |timeout| {
+            serde_json::from_value::<NavigatePageRequest>(
+                serde_json::json!({"url":"https://fixture.invalid", "timeout_ms":timeout}),
+            )
+        };
+        assert_eq!(parse(25_000).unwrap().timeout_ms, Some(25_000));
+        assert!(parse(0).is_err());
+        assert!(parse(60_001).is_err());
     }
 
     #[test]
