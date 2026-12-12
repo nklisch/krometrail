@@ -661,22 +661,33 @@ async fn execute_non_local_operation(
                     )
                 })?
                 .to_owned();
-            let info = transport
-                .send_raw(
-                    &CommandScope::Browser,
-                    "Target.getTargetInfo",
-                    serde_json::json!({"targetId": target_key}),
-                )
-                .await
-                .map_err(|error| transport_error_to_core(error, true))?
-                .get("targetInfo")
-                .and_then(parse_target_info)
-                .ok_or_else(|| {
-                    stable_error(
-                        ErrorCode::TargetFailed,
-                        "created browser target could not be reconciled",
+            let info = async {
+                transport
+                    .send_raw(
+                        &CommandScope::Browser,
+                        "Target.getTargetInfo",
+                        serde_json::json!({"targetId": target_key}),
                     )
-                })?;
+                    .await
+                    .map_err(|error| transport_error_to_core(error, true))?
+                    .get("targetInfo")
+                    .and_then(parse_target_info)
+                    .filter(|info| info.target_key == target_key)
+                    .ok_or_else(|| {
+                        stable_error(
+                            ErrorCode::TargetFailed,
+                            "created browser target could not be reconciled",
+                        )
+                    })
+            }
+            .await;
+            let info = match info {
+                Ok(info) => info,
+                Err(error) => {
+                    close_unattached_page(transport.as_ref(), &target_key).await;
+                    return Err(error.with_retry(RetryAdvice::Never));
+                }
+            };
             // The browser has supplied a concrete target before the interaction is allocated.
             // Reducing first gives the anchor its real TargetId; every fallible attach/select step
             // after allocation can therefore return an honest anchored failure instead of a plain
@@ -716,6 +727,7 @@ async fn execute_non_local_operation(
                     .resolve_selection(PageSelection::Target(target_id))
                     .is_err()
             {
+                close_unattached_page(transport.as_ref(), &target_key).await;
                 return page_failure_result(
                     page_control,
                     target_id,
@@ -727,7 +739,8 @@ async fn execute_non_local_operation(
                         ErrorCode::TargetFailed,
                         target_id,
                         "created browser target could not be attached",
-                    ),
+                    )
+                    .with_retry(RetryAdvice::Never),
                 );
             }
             if let Err(error) =
@@ -1260,6 +1273,19 @@ async fn commit_observed_visibility(
         shared,
     )
     .await
+}
+
+async fn close_unattached_page(transport: &dyn CdpTransport, target_key: &str) {
+    let result = transport
+        .send_raw(
+            &CommandScope::Browser,
+            "Target.closeTarget",
+            serde_json::json!({"targetId": target_key}),
+        )
+        .await;
+    if !result.is_ok_and(|response| response["success"] == true) {
+        tracing::warn!("could not confirm cleanup of an unattached page");
+    }
 }
 
 fn create_target_params(

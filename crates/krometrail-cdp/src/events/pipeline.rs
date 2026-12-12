@@ -47,6 +47,7 @@ struct PipelineInner {
     pending_bytes: AtomicUsize,
     dropped_count: AtomicU64,
     persisted_count: AtomicU64,
+    drain_failed: AtomicBool,
     state: Mutex<CollectionState>,
 }
 
@@ -78,9 +79,30 @@ struct TargetIngressState {
     gaps: GapLedger,
 }
 
+// A cancelled or timed-out sink may still own a batch. Release its byte
+// reservation and account for any unconfirmed writes even on task abort.
 struct QueuedEvent {
+    inner: Arc<PipelineInner>,
+    unconfirmed: bool,
     event: BrowserEvent,
     bytes: usize,
+}
+
+impl Drop for QueuedEvent {
+    fn drop(&mut self) {
+        release_pending(&self.inner, self.bytes);
+        if self.unconfirmed {
+            self.inner.dropped_count.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+}
+
+struct AbortWriter(tokio::task::AbortHandle);
+
+impl Drop for AbortWriter {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 #[derive(Clone)]
@@ -127,6 +149,7 @@ impl EventPipeline {
                 pending_bytes: AtomicUsize::new(0),
                 dropped_count: AtomicU64::new(0),
                 persisted_count: AtomicU64::new(0),
+                drain_failed: AtomicBool::new(false),
                 state: Mutex::new(CollectionState {
                     status,
                     unavailable: BTreeSet::new(),
@@ -263,38 +286,37 @@ impl EventPipeline {
         generation: TargetGeneration,
         deadline: tokio::time::Instant,
     ) -> bool {
-        let target = self
-            .inner
-            .targets
-            .lock()
-            .expect("event target registry lock")
-            .get(&target_id)
-            .cloned();
-        let Some(target) = target else {
-            return true;
+        // Fence the exact generation before awaiting I/O. A stale close can
+        // never remove a newer registration, even if the sink stalls.
+        let target = {
+            let mut targets = self
+                .inner
+                .targets
+                .lock()
+                .expect("event target registry lock");
+            let Some(target) = targets.get(&target_id) else {
+                return true;
+            };
+            if target.ingress.generation() != generation {
+                return true;
+            }
+            target.ingress.close();
+            targets.remove(&target_id).expect("registered target")
         };
-        if target.ingress.generation() != generation {
-            return true;
-        }
-        target.ingress.close();
         let writer = target.writer.lock().expect("event writer lock").take();
         let complete = match writer {
-            Some(mut writer) => match tokio::time::timeout_at(deadline, &mut writer).await {
-                Ok(result) => result.unwrap_or(false),
-                Err(_) => {
-                    // Dropping a JoinHandle detaches it. Explicit abort is required so a
-                    // wedged sink cannot outlive the aggregate shutdown boundary.
-                    writer.abort();
-                    false
-                }
-            },
+            Some(mut writer) => {
+                let _guard = AbortWriter(writer.abort_handle());
+                tokio::time::timeout_at(deadline, &mut writer)
+                    .await
+                    .is_ok_and(|result| result.unwrap_or(false))
+            }
             None => target.ingress.pending_gap_count() == 0,
         };
-        self.inner
-            .targets
-            .lock()
-            .expect("event target registry lock")
-            .remove(&target_id);
+        if !complete {
+            self.inner.drain_failed.store(true, Ordering::Release);
+            self.inner.mark_failed();
+        }
         complete
     }
 
@@ -307,7 +329,7 @@ impl EventPipeline {
             .iter()
             .map(|(target_id, target)| (*target_id, target.ingress.generation()))
             .collect();
-        let mut complete = true;
+        let mut complete = !self.inner.drain_failed.load(Ordering::Acquire);
         for (target_id, generation) in targets {
             complete &= self.stop_target(target_id, generation, deadline).await;
         }
@@ -435,10 +457,15 @@ impl TargetIngress {
             );
             return SubmitOutcome::Dropped;
         }
-        match sender.try_send(QueuedEvent { event, bytes }) {
+        match sender.try_send(QueuedEvent {
+            event,
+            bytes,
+            inner: Arc::clone(&self.inner),
+            unconfirmed: true,
+        }) {
             Ok(()) => SubmitOutcome::Accepted,
-            Err(mpsc::error::TrySendError::Full(queued)) => {
-                release_pending(&self.inner, queued.bytes);
+            Err(mpsc::error::TrySendError::Full(mut queued)) => {
+                queued.unconfirmed = false;
                 self.record_allocated_drop(
                     generation,
                     BrowserEventGapReason::QueueSaturated,
@@ -448,8 +475,8 @@ impl TargetIngress {
                 );
                 SubmitOutcome::Dropped
             }
-            Err(mpsc::error::TrySendError::Closed(queued)) => {
-                release_pending(&self.inner, queued.bytes);
+            Err(mpsc::error::TrySendError::Closed(mut queued)) => {
+                queued.unconfirmed = false;
                 self.record_allocated_drop(
                     generation,
                     BrowserEventGapReason::SubscriptionClosed,
@@ -626,7 +653,7 @@ impl TargetIngress {
             .expect("event ingress state lock")
             .accepting = false;
         self.stopping.store(true, Ordering::Release);
-        self.stop_writer.notify_waiters();
+        self.stop_writer.notify_one();
         self.wake_writer.notify_waiters();
     }
 }
@@ -867,8 +894,8 @@ async fn writer_loop(
             Ok(batch) => sink.append_event_batch(batch).await.is_ok(),
             Err(_) => false,
         };
-        for event in &events {
-            release_pending(&ingress.inner, event.bytes);
+        for event in &mut events {
+            event.unconfirmed = false;
         }
         if persisted {
             ingress
@@ -1103,6 +1130,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retired_pages_release_capacity_and_flush_their_last_event() {
+        let sink = SelectiveGateSink::new(target(999));
+        let pipeline = EventPipeline::new(
+            SessionId::from_uuid(Uuid::from_u128(20)),
+            SessionOrigin::new(ObservedTime::from_nanos(0)),
+            Arc::new(TestClock(AtomicU64::new(0))),
+            Arc::new(TestIds(AtomicU64::new(0))),
+            Some(sink.clone() as Arc<dyn BrowserEventSink>),
+            BrowserEventConfig {
+                max_active_targets: std::num::NonZeroUsize::new(2).unwrap(),
+                ..BrowserEventConfig::default()
+            },
+        )
+        .unwrap();
+        let generation = TargetGeneration {
+            connection: 1,
+            attachment: 1,
+        };
+        let deadline = || tokio::time::Instant::now() + Duration::from_secs(1);
+        let _first = pipeline.begin_target(target(1), generation).unwrap();
+        for id in 2..=65 {
+            let page = pipeline.begin_target(target(id), generation).unwrap();
+            assert!(pipeline.begin_target(target(100), generation).is_err());
+            assert!(
+                pipeline
+                    .stop_target(
+                        target(id),
+                        TargetGeneration {
+                            attachment: 2,
+                            ..generation
+                        },
+                        deadline()
+                    )
+                    .await
+            );
+            assert_eq!(
+                page.submit_payload(generation, ObservedTime::from_nanos(1), None, payload()),
+                SubmitOutcome::Accepted
+            );
+            assert!(
+                pipeline
+                    .stop_target(target(id), generation, deadline())
+                    .await
+            );
+            assert!(
+                pipeline
+                    .stop_target(target(id), generation, deadline())
+                    .await
+            );
+        }
+        assert_eq!(pipeline.status().persisted_count, 64);
+        assert_eq!(pipeline.status().pending_bytes, 0);
+        assert!(pipeline.shutdown(deadline()).await);
+    }
+
+    #[tokio::test]
     async fn saturated_target_does_not_starve_another_target_and_shutdown_flushes() {
         let blocked_target = target(21);
         let other_target = target(22);
@@ -1288,5 +1371,8 @@ mod tests {
             pipeline.status().state,
             BrowserEventCollectionStatus::Failed
         );
+        tokio::task::yield_now().await;
+        assert_eq!(pipeline.status().pending_bytes, 0);
+        assert_eq!(pipeline.status().dropped_count, 1);
     }
 }

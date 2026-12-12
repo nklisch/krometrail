@@ -543,7 +543,12 @@ impl SessionDomainAuthority {
         self.observe_target_lifecycle(target_id, runtime.binding.attachment_generation, lifecycle);
     }
 
-    pub(crate) fn retire_target(&self, target_id: TargetId, attachment_generation: Option<u64>) {
+    pub(crate) async fn retire_target(
+        &self,
+        target_id: TargetId,
+        attachment_generation: Option<u64>,
+        deadline: tokio::time::Instant,
+    ) {
         let Some(runtime) = self.current_runtime(target_id) else {
             return;
         };
@@ -553,7 +558,6 @@ impl SessionDomainAuthority {
             return;
         }
         runtime.abort();
-        runtime.ingress.close();
         let key = runtime.binding.key();
         self.targets
             .lock()
@@ -563,6 +567,13 @@ impl SessionDomainAuthority {
             .lock()
             .expect("event current-target lock")
             .remove(&target_id);
+        if !self
+            .pipeline
+            .stop_target(target_id, runtime.binding.generation(), deadline)
+            .await
+        {
+            tracing::warn!(%target_id, "browser event writer failed to drain before target retirement");
+        }
     }
 
     pub(crate) fn observe_visibility(

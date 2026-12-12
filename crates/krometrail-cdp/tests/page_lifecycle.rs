@@ -445,6 +445,14 @@ async fn create_attach_failure_keeps_the_allocated_interaction_anchor() {
             .iter()
             .all(|call| call.method != "Target.activateTarget")
     );
+    assert!(
+        transport
+            .command_calls()
+            .iter()
+            .any(|call| call.method == "Target.closeTarget"
+                && call.params["targetId"] == "target-failed")
+    );
+    assert_eq!(error.retry, krometrail_core::RetryAdvice::Never);
     assert_eq!(session.status().await.unwrap().pages.len(), 1);
     session.stop().await.unwrap();
 }

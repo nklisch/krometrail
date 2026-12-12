@@ -249,6 +249,13 @@ async fn apply_effects_with_deadline(
     effect_deadline: Option<tokio::time::Instant>,
     caller_waiting: bool,
 ) -> Result<()> {
+    let retirement_deadline = || {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(250);
+        let deadline = effect_deadline.map_or(deadline, |limit| limit.min(deadline));
+        shutdown_deadline
+            .as_ref()
+            .map_or(deadline, |limit| limit.instant().min(deadline))
+    };
     let mut queue = VecDeque::from(effects);
     while let Some(effect) = queue.pop_front() {
         match effect {
@@ -261,9 +268,9 @@ async fn apply_effects_with_deadline(
                 };
                 subscribers.publish(event);
                 if let Some(target_id) = terminal_target {
-                    // Close acceptance immediately, but leave the per-target writer registered
-                    // so aggregate shutdown remains the only blocking flush boundary.
-                    browser_events.retire_target(target_id, None);
+                    browser_events
+                        .retire_target(target_id, None, retirement_deadline())
+                        .await;
                     if let Some(capture) = capture.as_ref() {
                         capture.coordinator.retire_startup_failure(target_id, None);
                     }
@@ -442,10 +449,13 @@ async fn apply_effects_with_deadline(
                         session,
                     });
                 } else {
-                    browser_events.retire_target(
-                        binding_for_cleanup.target_id,
-                        Some(binding_for_cleanup.attachment_generation),
-                    );
+                    browser_events
+                        .retire_target(
+                            binding_for_cleanup.target_id,
+                            Some(binding_for_cleanup.attachment_generation),
+                            retirement_deadline(),
+                        )
+                        .await;
                     let compatibility = state.compatibility.clone();
                     let previous = std::mem::replace(state, SupervisorState::new(compatibility));
                     let reduction =
@@ -642,7 +652,12 @@ async fn apply_effects_with_deadline(
                         .await;
                 }
                 browser_events
-                    .retire_target(context.target_id, Some(context.attachment_generation));
+                    .retire_target(
+                        context.target_id,
+                        Some(context.attachment_generation),
+                        retirement_deadline(),
+                    )
+                    .await;
             }
             SupervisorEffect::BeginReconnect => {
                 browser_events.suspend_connection(state.connection_generation);
