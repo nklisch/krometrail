@@ -1571,7 +1571,9 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    // Mandatory restore commands use scripted 2 ms timers. Keep scheduling
+    // delays from consuming the 20 ms budget before the visibility probe.
+    #[tokio::test(start_paused = true)]
     async fn reconnect_visibility_failure_or_timeout_preserves_initialized_identity() {
         for (transport, budget) in [
             (
