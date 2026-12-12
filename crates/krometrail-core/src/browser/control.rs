@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ErrorContext, EveryNthFrame, InteractionId, KrometrailError, NonEmptyText, Result,
-    RetentionStatus, SessionId, SessionTime, TargetCaptureStatus, TargetId, error::invalid,
-    validation::deserialize_validated,
+    RetentionStatus, RetryAdvice, SessionId, SessionTime, TargetCaptureStatus, TargetId,
+    error::invalid, validation::deserialize_validated,
 };
 
 use super::{
@@ -15,6 +15,30 @@ use super::{
 };
 
 pub const DEFAULT_MANAGED_PROFILE_NAME: &str = "default";
+
+impl KrometrailError {
+    /// What a caller is told when a failure is reported for an action that may have reached the
+    /// page. The action is not repeated on advice: its effect is looked at first.
+    pub const ACTION_SENT_RECOVERY: &'static str = "the action may already have reached the page: observe the current state (observe_live or inspect_page) before deciding whether to act again";
+
+    /// Make retry advice honest for a state-changing action.
+    ///
+    /// `retry: safe` promises that repeating the same call cannot do harm. That holds for a
+    /// read, and never for a click, a key press, a navigation or a new tab that may already have
+    /// happened: the repeat acts on whatever the first attempt left behind. Advice that already
+    /// names a recovery step, or already says never, is kept.
+    #[must_use]
+    pub fn for_sent_action(mut self) -> Self {
+        if self.retry == RetryAdvice::Safe {
+            self.retry = RetryAdvice::Never;
+            self.recovery = Some(
+                NonEmptyText::new(Self::ACTION_SENT_RECOVERY)
+                    .expect("static recovery text is non-empty"),
+            );
+        }
+        self
+    }
+}
 
 #[derive(
     Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize, schemars::JsonSchema,
@@ -411,6 +435,10 @@ pub struct PageOperationResult {
     pub interaction: InteractionAnchor,
     pub outcome: PageOperationOutcome,
     pub observation: ObservationPart<LiveObservation>,
+    /// The HTTP status the server gave for the main document of a navigation, when the browser
+    /// reported one. A committed navigation to an error page still succeeds as a navigation, so
+    /// the status is the only sign that the page shown is the server's refusal.
+    pub document_http_status: Option<u16>,
 }
 
 impl PageOperationResult {
@@ -430,7 +458,14 @@ impl PageOperationResult {
             interaction,
             outcome,
             observation,
+            document_http_status: None,
         })
+    }
+
+    #[must_use]
+    pub fn with_document_http_status(mut self, status: Option<u16>) -> Self {
+        self.document_http_status = status;
+        self
     }
 }
 
@@ -553,5 +588,30 @@ mod tests {
         let mut value = serde_json::to_value(status).unwrap();
         value["selected_target_id"] = serde_json::json!(id(1));
         assert!(serde_json::from_value::<BrowserStatus>(value).is_err());
+    }
+
+    #[test]
+    fn a_sent_action_is_never_advertised_as_safe_to_repeat() {
+        let text = |value: &str| NonEmptyText::new(value).unwrap();
+        let safe = KrometrailError::from_browser_failure(
+            crate::ErrorCode::PageObservationFailed,
+            text("interaction was dispatched but completion evidence is unavailable"),
+        );
+        assert_eq!(safe.retry, RetryAdvice::Safe);
+        let honest = safe.for_sent_action();
+        assert_eq!(honest.retry, RetryAdvice::Never);
+        assert_eq!(
+            honest.recovery.unwrap().as_str(),
+            KrometrailError::ACTION_SENT_RECOVERY
+        );
+
+        // Advice that already names a recovery step is the better advice and is kept.
+        let stale = KrometrailError::from_browser_failure(
+            crate::ErrorCode::StaleReference,
+            text("reference is stale"),
+        );
+        let kept = stale.clone().for_sent_action();
+        assert_eq!(kept, stale);
+        assert_eq!(kept.retry, RetryAdvice::AfterRecovery);
     }
 }

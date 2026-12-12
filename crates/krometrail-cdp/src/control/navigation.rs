@@ -219,7 +219,7 @@ impl PageControl {
                         interaction_id,
                         started,
                         dispatched,
-                        transport_error(error, ErrorCode::NavigationFailed, bound.target_id),
+                        navigation_command_error(error, bound.target_id),
                         false,
                         cancel,
                     )
@@ -243,11 +243,15 @@ impl PageControl {
                     .await;
             }
         };
-        if response
+        if let Some(error_text) = response
             .get("errorText")
             .and_then(Value::as_str)
-            .is_some_and(|text| !text.is_empty())
+            .filter(|text| !text.is_empty())
         {
+            let became_download = response
+                .get("isDownload")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             return self
                 .navigation_failure(
                     transport,
@@ -258,7 +262,7 @@ impl PageControl {
                     interaction_id,
                     started,
                     dispatched,
-                    navigation_error(bound.target_id, "browser rejected page navigation"),
+                    navigation_load_error(bound.target_id, error_text, became_download),
                     false,
                     cancel,
                 )
@@ -785,15 +789,21 @@ impl PageControl {
             }
             Err(error) => ObservationPart::Unavailable(error),
         };
-        let result = self.navigation_result(
-            target_id,
-            kind,
-            interaction_id,
-            started,
-            dispatched,
-            PageOperationOutcome::Succeeded(change),
-            observation,
-        )?;
+        let document_http_status = match bind_target(state, selection) {
+            Ok(bound) => read_document_http_status(transport, &bound.transport_session).await,
+            Err(_) => None,
+        };
+        let result = self
+            .navigation_result(
+                target_id,
+                kind,
+                interaction_id,
+                started,
+                dispatched,
+                PageOperationOutcome::Succeeded(change),
+                observation,
+            )?
+            .with_document_http_status(document_http_status);
         Ok(wrap_result(kind, result))
     }
 
@@ -1055,6 +1065,137 @@ async fn restore_viewport_for_observation(
     Ok(())
 }
 
+/// The HTTP status of the committed main document, from the page's own navigation timing entry.
+/// Best effort: a `file:`, `data:` or `about:` document has none, and an unanswered read is not a
+/// navigation failure.
+async fn read_document_http_status(
+    transport: &dyn CdpTransport,
+    session: &crate::transport::TransportSessionId,
+) -> Option<u16> {
+    let response = transport
+        .send_raw(
+            &CommandScope::Session(session.clone()),
+            "Runtime.evaluate",
+            json!({
+                "expression": "(() => { const entry = performance.getEntriesByType('navigation')[0]; return entry && typeof entry.responseStatus === 'number' ? entry.responseStatus : 0; })()",
+                "returnByValue": true,
+                "silent": true,
+            }),
+        )
+        .await
+        .ok()?;
+    let status = response
+        .pointer("/result/value")
+        .or_else(|| response.pointer("/result/result/value"))
+        .and_then(Value::as_u64)?;
+    u16::try_from(status)
+        .ok()
+        .filter(|status| (100..=599).contains(status))
+}
+
+/// The command that starts a navigation answers only when the server does. When the server has
+/// not answered by the navigation deadline, the transport stops the load so the page stays
+/// usable. That is "the server did not answer", and saying the browser rejected the command
+/// sends the caller looking for a fault that is not there.
+fn navigation_command_error(
+    error: crate::transport::TransportError,
+    target_id: TargetId,
+) -> KrometrailError {
+    if matches!(error, crate::transport::TransportError::Timeout) {
+        return operation_error(
+            ErrorCode::NavigationFailed,
+            target_id,
+            "the server did not answer before the navigation deadline, so the load was stopped; the page still shows what it had",
+        )
+        .with_retry(RetryAdvice::AfterRecovery)
+        .with_recovery(
+            NonEmptyText::new(
+                "check that the server is running and reachable, then navigate again; inspect_page shows where the page is now",
+            )
+            .unwrap(),
+        );
+    }
+    transport_error(error, ErrorCode::NavigationFailed, target_id)
+}
+
+/// Chrome's own network error for a navigation it could not load, such as
+/// `net::ERR_NAME_NOT_RESOLVED`, with a plain reading of it. Only Chrome's error name is passed
+/// on; it never carries the address.
+fn navigation_load_error(
+    target_id: TargetId,
+    error_text: &str,
+    became_download: bool,
+) -> KrometrailError {
+    if became_download {
+        return operation_error(
+            ErrorCode::NavigationFailed,
+            target_id,
+            "the address started a download instead of loading a page",
+        )
+        .with_retry(RetryAdvice::Never)
+        .with_recovery(
+            NonEmptyText::new("call list_downloads to find the file; the page itself is unchanged")
+                .unwrap(),
+        );
+    }
+    let Some(name) = chrome_net_error_name(error_text) else {
+        return navigation_error(target_id, "browser rejected page navigation");
+    };
+    let message = match net_error_meaning(name) {
+        Some(meaning) => format!("browser could not load the page: {name} ({meaning})"),
+        None => format!("browser could not load the page: {name}"),
+    };
+    operation_error(ErrorCode::NavigationFailed, target_id, message)
+        .with_retry(RetryAdvice::AfterRecovery)
+        .with_recovery(
+            NonEmptyText::new(
+                "check the address and that the server is running, then navigate again; the tab now shows the browser's error page",
+            )
+            .unwrap(),
+        )
+}
+
+/// Accept exactly Chrome's `net::ERR_NAME` shape, so page-influenced text never reaches a caller.
+fn chrome_net_error_name(error_text: &str) -> Option<&str> {
+    let name = error_text.strip_prefix("net::")?;
+    let well_formed = name.starts_with("ERR_")
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_');
+    well_formed.then_some(error_text)
+}
+
+fn net_error_meaning(name: &str) -> Option<&'static str> {
+    let name = name.strip_prefix("net::").unwrap_or(name);
+    Some(match name {
+        "ERR_NAME_NOT_RESOLVED" => "the host name did not resolve",
+        "ERR_CONNECTION_REFUSED" => "nothing is listening at that address",
+        "ERR_CONNECTION_TIMED_OUT" | "ERR_TIMED_OUT" => "the server did not answer in time",
+        "ERR_CONNECTION_RESET" | "ERR_CONNECTION_CLOSED" | "ERR_EMPTY_RESPONSE" => {
+            "the server closed the connection without a reply"
+        }
+        "ERR_ADDRESS_UNREACHABLE" | "ERR_NETWORK_CHANGED" | "ERR_INTERNET_DISCONNECTED" => {
+            "the network could not reach that address"
+        }
+        "ERR_TOO_MANY_REDIRECTS" => "the server redirected in a loop",
+        "ERR_ABORTED" => "the load was abandoned, often by a newer navigation",
+        "ERR_FILE_NOT_FOUND" => "that file does not exist",
+        "ERR_ACCESS_DENIED" => "the file or address could not be read",
+        "ERR_INVALID_URL" | "ERR_UNKNOWN_URL_SCHEME" => {
+            "the address is not one the browser can open"
+        }
+        "ERR_BLOCKED_BY_CLIENT" | "ERR_BLOCKED_BY_ADMINISTRATOR" | "ERR_BLOCKED_BY_RESPONSE" => {
+            "the browser blocked the load"
+        }
+        "ERR_SSL_PROTOCOL_ERROR" | "ERR_SSL_VERSION_OR_CIPHER_MISMATCH" => {
+            "a secure connection could not be made"
+        }
+        _ if name.starts_with("ERR_CERT_") => "the site's certificate was not accepted",
+        _ => return None,
+    })
+}
+
 fn navigation_error(target_id: TargetId, message: &'static str) -> KrometrailError {
     operation_error(ErrorCode::NavigationFailed, target_id, message)
         .with_retry(RetryAdvice::Safe)
@@ -1189,6 +1330,89 @@ mod tests {
         fn is_closed(&self) -> bool {
             false
         }
+    }
+
+    #[test]
+    fn a_load_failure_keeps_chromes_network_error_and_says_what_it_means() {
+        let refused = navigation_load_error(target(), "net::ERR_CONNECTION_REFUSED", false);
+        assert_eq!(refused.code, ErrorCode::NavigationFailed);
+        assert_eq!(
+            refused.message.as_str(),
+            "browser could not load the page: net::ERR_CONNECTION_REFUSED (nothing is listening at that address)"
+        );
+        assert_eq!(refused.retry, RetryAdvice::AfterRecovery);
+
+        let certificate = navigation_load_error(target(), "net::ERR_CERT_DATE_INVALID", false);
+        assert!(
+            certificate
+                .message
+                .as_str()
+                .contains("net::ERR_CERT_DATE_INVALID")
+        );
+        assert!(
+            certificate
+                .message
+                .as_str()
+                .contains("certificate was not accepted")
+        );
+
+        // An error name this build has no reading for is still passed on.
+        let unknown = navigation_load_error(target(), "net::ERR_SOMETHING_NEW_9", false);
+        assert_eq!(
+            unknown.message.as_str(),
+            "browser could not load the page: net::ERR_SOMETHING_NEW_9"
+        );
+
+        // Anything that is not Chrome's error-name shape is never echoed.
+        for text in [
+            "net::ERR_x <script>",
+            "https://example.test/secret",
+            "ERR_FAILED",
+            "",
+        ] {
+            let rejected = navigation_load_error(target(), text, false);
+            assert_eq!(
+                rejected.message.as_str(),
+                "browser rejected page navigation"
+            );
+        }
+    }
+
+    #[test]
+    fn a_navigation_that_became_a_download_says_so_and_is_not_retried() {
+        let download = navigation_load_error(target(), "net::ERR_ABORTED", true);
+        assert_eq!(
+            download.message.as_str(),
+            "the address started a download instead of loading a page"
+        );
+        assert_eq!(download.retry, RetryAdvice::Never);
+        assert!(
+            download
+                .recovery
+                .unwrap()
+                .as_str()
+                .contains("list_downloads")
+        );
+    }
+
+    #[test]
+    fn a_navigation_that_met_its_deadline_says_the_server_did_not_answer() {
+        let pending = navigation_command_error(crate::transport::TransportError::Timeout, target());
+        assert_eq!(pending.code, ErrorCode::NavigationFailed);
+        assert!(pending.message.as_str().contains("did not answer"));
+        assert!(pending.message.as_str().contains("load was stopped"));
+        assert_eq!(pending.retry, RetryAdvice::AfterRecovery);
+        assert!(
+            pending
+                .recovery
+                .unwrap()
+                .as_str()
+                .contains("navigate again")
+        );
+
+        let rejected =
+            navigation_command_error(crate::transport::TransportError::CommandFailed, target());
+        assert!(rejected.message.as_str().contains("browser rejected"));
     }
 
     fn target() -> TargetId {

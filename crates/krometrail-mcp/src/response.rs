@@ -3,17 +3,18 @@ use std::{any::Any, sync::Arc, time::Instant};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use krometrail_core::{
     ArtifactCacheDisposition, ArtifactGenerationResult, ArtifactHandle, ArtifactId,
-    ArtifactOutcome, BatchOutcome, BatchResult, BrowserOperationKind, BrowserOperationResult,
-    BrowserOwnership, BrowserSessionState, BrowserStatus, BrowserStopOutcome, CaptureFailure,
-    CaptureStreamState, CssRect, EncodedScreenshot, ErrorCode, EveryNthFrame, InteractionAnchor,
-    InteractionId, InteractionTiming, KrometrailError, LiveObservation, NonEmptyText,
-    ObservationPart, PageAssetInventory, PageAssetKind, PageAssetMetadata, PageOperationOutcome,
-    PageOperationResult, PageSnapshot, ProfileRef, ProgressiveEvidence, ProgressiveEvidenceContext,
-    ProgressiveEvidenceRequest, ProgressiveEvidenceResult, RecordingBudgetState,
-    RecordingTrimState, ResolvedRangeHandleId, RetrieveArtifactRequest, RetryAdvice,
-    ScreenshotMetadata, SessionId, SessionTime, ShutdownQuality, SourceFrameBatch,
-    SourceFrameHandle, TargetId, TemporalDebugBundle, TemporalRangeAnchorKind,
-    TemporalRangeResolution, TemporalVideoGenerationResult, VideoPresentationPolicy, WaitOutcome,
+    ArtifactOutcome, BROWSER_OPERATION_REGISTRY, BatchOutcome, BatchResult, BrowserOperationKind,
+    BrowserOperationResult, BrowserOwnership, BrowserSessionState, BrowserStatus,
+    BrowserStopOutcome, CaptureFailure, CaptureStreamState, CssRect, EncodedScreenshot, ErrorCode,
+    EveryNthFrame, InteractionAnchor, InteractionId, InteractionTiming, KrometrailError,
+    LiveObservation, NonEmptyText, ObservationPart, OperationMutability, PageAssetInventory,
+    PageAssetKind, PageAssetMetadata, PageOperationOutcome, PageOperationResult, PageSnapshot,
+    ProfileRef, ProgressiveEvidence, ProgressiveEvidenceContext, ProgressiveEvidenceRequest,
+    ProgressiveEvidenceResult, RecordingBudgetState, RecordingTrimState, ResolvedRangeHandleId,
+    RetrieveArtifactRequest, RetryAdvice, ScreenshotMetadata, SessionId, SessionTime,
+    ShutdownQuality, SourceFrameBatch, SourceFrameHandle, TargetId, TemporalDebugBundle,
+    TemporalRangeAnchorKind, TemporalRangeResolution, TemporalVideoGenerationResult,
+    VideoPresentationPolicy, WaitOutcome,
 };
 use rmcp::model::JsonObject;
 use rmcp::model::{CallToolResult, ContentBlock, Resource};
@@ -577,6 +578,7 @@ pub(crate) fn map_operation_result_with_novelty(
 ) -> Result<MappedResult, ResponseInvariantError> {
     let mut projection = project_operation(result, response, novelty)?;
     project_response(tool, &mut projection, response)?;
+    make_retry_advice_honest(tool, &mut projection);
     // A failed operation states its cause in the same shape as `visible_error`. A bare
     // "{tool} failed" text line was the only thing a caller reading tool text ever saw.
     let summary = match projection.status {
@@ -875,12 +877,122 @@ pub(crate) fn visible_error_with_capture(
     error: KrometrailError,
     capture_statuses: &[krometrail_core::TargetCaptureStatus],
 ) -> CallToolResult {
+    let error = if is_state_changing_tool(tool) {
+        error.for_sent_action()
+    } else {
+        error
+    };
     let summary = failed_summary(tool, &error);
     let mut projection = Projection::success(json!({}));
     projection.interaction = failure_interaction_anchor(tool, &error);
     projection.fail_with(error);
     into_call_tool_result(mapped(tool, projection, summary), capture_statuses)
         .expect("stable error envelopes always serialize")
+}
+
+/// Whether a tool changes page or browser state, by the operation registry's own declaration.
+fn is_state_changing_tool(tool: &str) -> bool {
+    BROWSER_OPERATION_REGISTRY
+        .iter()
+        .find(|definition| definition.stable_name == tool)
+        .is_some_and(|definition| definition.mutability != OperationMutability::ReadOnly)
+}
+
+/// No reply to a state-changing action says `retry: safe`.
+///
+/// The adapters classify failures by kind, and several kinds default to "safe to retry". That is
+/// true of a read. It is not true of a click, a key press, a navigation or a new tab: the action
+/// may already have happened, and a repeat lands on whatever it left behind. The rule is applied
+/// once, here, to everything a caller can read: the error, the warnings and the errors nested in
+/// the result, and inside a batch to each state-changing step.
+fn make_retry_advice_honest(tool: &str, projection: &mut Projection) {
+    let sent = if tool == "batch" {
+        let mut any_step_sent = false;
+        if let Some(steps) = projection
+            .result
+            .get_mut("steps")
+            .and_then(Value::as_array_mut)
+        {
+            for step in steps {
+                let state_changing = step
+                    .get("operation")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_state_changing_tool);
+                if state_changing {
+                    any_step_sent = true;
+                    restate_safe_retry_advice(step);
+                }
+            }
+        }
+        any_step_sent
+    } else if is_state_changing_tool(tool) {
+        restate_safe_retry_advice(&mut projection.result);
+        true
+    } else {
+        false
+    };
+    if sent {
+        projection.error = projection
+            .error
+            .take()
+            .map(KrometrailError::for_sent_action);
+        for warning in &mut projection.warnings {
+            *warning = warning.clone().for_sent_action();
+        }
+    }
+}
+
+/// Apply [`KrometrailError::for_sent_action`] to every serialized error inside a result value.
+fn restate_safe_retry_advice(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            let is_safe_error = map.get("code").is_some_and(Value::is_string)
+                && map.get("message").is_some_and(Value::is_string)
+                && map.get("retry").and_then(Value::as_str) == Some("safe");
+            if is_safe_error {
+                map.insert("retry".to_owned(), json!("never"));
+                map.insert(
+                    "recovery".to_owned(),
+                    json!(KrometrailError::ACTION_SENT_RECOVERY),
+                );
+            }
+            for nested in map.values_mut() {
+                restate_safe_retry_advice(nested);
+            }
+        }
+        Value::Array(items) => {
+            for nested in items {
+                restate_safe_retry_advice(nested);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A navigation that committed an error page still succeeded as a navigation. The status is the
+/// only sign that the page now shown is the server's refusal, so it is stated and it degrades
+/// the reply.
+fn document_status_warning(status: u16, target_id: TargetId) -> Option<KrometrailError> {
+    if status < 400 {
+        return None;
+    }
+    let message = NonEmptyText::new(format!(
+        "the page loaded, but the server answered HTTP {status}; what is shown is the server's error page"
+    ))
+    .ok()?;
+    let recovery = NonEmptyText::new(
+        "check the address or the server before relying on this page; the rendered page is still available to inspect",
+    )
+    .ok()?;
+    Some(
+        KrometrailError::new(ErrorCode::NavigationFailed, message)
+            .with_context(krometrail_core::ErrorContext {
+                target_id: Some(target_id),
+                ..krometrail_core::ErrorContext::default()
+            })
+            .with_retry(RetryAdvice::AfterRecovery)
+            .with_recovery(recovery),
+    )
 }
 
 fn failed_summary(tool: &str, error: &KrometrailError) -> String {
@@ -1287,11 +1399,17 @@ fn project_page_operation(
     let (observation, warnings, image) =
         project_live_observation_part(value.observation, ImageRole::PostAction, response, novelty)?;
     let outcome = serde_json::to_value(&value.outcome).map_err(|_| ResponseInvariantError)?;
-    let mut projection = Projection::success(json!({
+    let mut result = json!({
         "interaction": interaction,
         "outcome": outcome,
         "observation": observation,
-    }));
+    });
+    let mut warnings = warnings;
+    if let Some(status) = value.document_http_status {
+        result["http_status"] = json!(status);
+        warnings.extend(document_status_warning(status, interaction.target_id));
+    }
+    let mut projection = Projection::success(result);
     projection.interaction = Some(interaction.into());
     projection.degrade_with(warnings);
     projection.images.extend(image);
@@ -2667,6 +2785,26 @@ pub(crate) async fn map_temporal_bundle_result(
         krometrail_core::BundleArtifactEvidence::Unavailable { .. } => None,
     };
     let candidate = generation.and_then(primary_artifact);
+    // A bundle whose leading view could not be made is not a clean success. The storyboard (and
+    // its before, during and after companion) is what a caller is shown first; when it failed,
+    // the reply is degraded and says why. Before this a caller was shown whatever artifact was
+    // left as if it were the intended view. A secondary view that failed stays in the counts.
+    let unavailable_views = match &bundle.artifacts {
+        krometrail_core::BundleArtifactEvidence::Available(generation) => generation
+            .outcomes
+            .iter()
+            .filter_map(|outcome| match outcome {
+                ArtifactOutcome::Unavailable {
+                    artifact_kind: ArtifactKind::Storyboard | ArtifactKind::BeforeDuringAfter,
+                    error,
+                    ..
+                } => Some(error.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        krometrail_core::BundleArtifactEvidence::Unavailable { error } => vec![error.clone()],
+    };
+    projection.degrade_with_stage(unavailable_views, "artifact_generation");
     if let Some(generation) = generation {
         match response.detail {
             ResponseDetail::Concise => {
@@ -2693,7 +2831,12 @@ pub(crate) async fn map_temporal_bundle_result(
         .await?;
     }
     project_response(tool, &mut projection, response)?;
-    Ok(mapped(tool, projection, format!("{tool} succeeded")))
+    let summary = if projection.status == ToolResponseStatus::Degraded {
+        format!("{tool} succeeded with some views unavailable")
+    } else {
+        format!("{tool} succeeded")
+    };
+    Ok(mapped(tool, projection, summary))
 }
 
 pub(crate) fn map_temporal_range_resolution_result(
@@ -3276,10 +3419,13 @@ fn internal_mapping_error() -> KrometrailError {
     )
 }
 
+/// Which artifact a reply shows first. The storyboard leads: its tiles are placed where the
+/// picture changed, so it shows a flash or an overshoot that the three-tile before, during and
+/// after view has no room for.
 fn artifact_kind_rank(kind: ArtifactKind) -> u8 {
     match kind {
-        ArtifactKind::BeforeDuringAfter => 0,
-        ArtifactKind::Storyboard => 1,
+        ArtifactKind::Storyboard => 0,
+        ArtifactKind::BeforeDuringAfter => 1,
         ArtifactKind::DifferenceMap => 2,
         _ => 3,
     }
@@ -3418,6 +3564,113 @@ mod tests {
     }
     fn error(code: ErrorCode, message: &str) -> KrometrailError {
         KrometrailError::new(code, NonEmptyText::new(message).unwrap())
+    }
+
+    fn navigation_anchor() -> InteractionAnchor {
+        let timing = InteractionTiming::new(
+            SessionTime::from_nanos(10),
+            SessionTime::from_nanos(11),
+            SessionTime::from_nanos(12),
+            None,
+        )
+        .unwrap();
+        InteractionAnchor::new(
+            interaction_id(),
+            session_id(),
+            target_id(),
+            BrowserOperationKind::NavigatePage,
+            timing,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_reply_to_a_sent_action_never_says_retry_safe() {
+        // The adapter's default for an unobserved completion is "safe to retry". For a navigation
+        // that was dispatched it must reach the caller as "look first".
+        let unobserved = KrometrailError::from_browser_failure(
+            ErrorCode::PageObservationFailed,
+            NonEmptyText::new("interaction was dispatched but completion evidence is unavailable")
+                .unwrap(),
+        );
+        assert_eq!(unobserved.retry, RetryAdvice::Safe);
+        let page = PageOperationResult::new(
+            navigation_anchor(),
+            PageOperationOutcome::Failed(unobserved.clone()),
+            ObservationPart::Unavailable(unobserved.clone()),
+        )
+        .unwrap();
+        let mapped = map_operation_result(
+            "navigate_page",
+            BrowserOperationResult::NavigatePage(Box::new(page)),
+        )
+        .unwrap();
+        let reported = mapped.response.error.as_ref().unwrap();
+        assert_eq!(reported.retry, RetryAdvice::Never);
+        assert_eq!(
+            reported.recovery.as_ref().unwrap().as_str(),
+            KrometrailError::ACTION_SENT_RECOVERY
+        );
+        assert!(mapped.summary.ends_with("(retry: never)"));
+        let encoded = serde_json::to_string(&mapped.response).unwrap();
+        assert!(
+            !encoded.contains("\"retry\":\"safe\""),
+            "no part of a state-changing reply may advertise a safe retry: {encoded}"
+        );
+
+        // The same failure thrown before any result exists takes the error path.
+        let thrown = visible_error("click", unobserved.clone());
+        let thrown = serde_json::to_string(thrown.structured_content.as_ref().unwrap()).unwrap();
+        assert!(thrown.contains("\"retry\":\"never\""));
+        assert!(!thrown.contains("\"retry\":\"safe\""));
+
+        // A read is safe to repeat, and still says so.
+        let read = visible_error("take_screenshot", unobserved);
+        let read = serde_json::to_string(read.structured_content.as_ref().unwrap()).unwrap();
+        assert!(read.contains("\"retry\":\"safe\""));
+    }
+
+    #[test]
+    fn a_navigation_reports_the_documents_http_status() {
+        let page = |status: Option<u16>| {
+            let page = PageOperationResult::new(
+                navigation_anchor(),
+                PageOperationOutcome::Succeeded(PageChange::Navigated),
+                ObservationPart::Unavailable(error(ErrorCode::PageObservationFailed, "no page")),
+            )
+            .unwrap()
+            .with_document_http_status(status);
+            map_operation_result(
+                "navigate_page",
+                BrowserOperationResult::NavigatePage(Box::new(page)),
+            )
+            .unwrap()
+        };
+
+        let unavailable = page(Some(503));
+        assert_eq!(unavailable.response.result["http_status"], 503);
+        assert_eq!(unavailable.response.status, ToolResponseStatus::Degraded);
+        let warning = unavailable
+            .response
+            .warnings
+            .iter()
+            .find(|warning| warning.message.as_str().contains("HTTP 503"))
+            .expect("an error status is stated as a warning");
+        assert_eq!(warning.code, ErrorCode::NavigationFailed);
+        assert_eq!(warning.retry, RetryAdvice::AfterRecovery);
+
+        let fine = page(Some(200));
+        assert_eq!(fine.response.result["http_status"], 200);
+        assert!(
+            fine.response
+                .warnings
+                .iter()
+                .all(|warning| !warning.message.as_str().contains("HTTP"))
+        );
+
+        // A local file has no HTTP status, and none is invented.
+        let local = page(None);
+        assert!(local.response.result.get("http_status").is_none());
     }
 
     fn generated_sampled_difference_generation() -> ArtifactGenerationResult {
@@ -5749,11 +6002,11 @@ mod tests {
                 NonEmptyText::new("request a fresh snapshot and retry once with the new reference")
                     .unwrap(),
             )
-            .with_retry(RetryAdvice::Safe),
+            .with_retry(RetryAdvice::AfterRecovery),
         );
         assert_eq!(
             result.content[0].as_text().unwrap().text,
-            "press_keys failed [stale_reference]: snapshot node has no backing document node. Recovery: request a fresh snapshot and retry once with the new reference (retry: safe)"
+            "press_keys failed [stale_reference]: snapshot node has no backing document node. Recovery: request a fresh snapshot and retry once with the new reference (retry: after_recovery)"
         );
         assert!(!result.content[0].as_text().unwrap().text.contains('\n'));
     }
