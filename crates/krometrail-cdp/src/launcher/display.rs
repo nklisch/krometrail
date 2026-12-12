@@ -33,7 +33,12 @@ pub(super) fn command(executable: &Path, display: BrowserDisplay) -> Command {
         display,
         BrowserDisplay::HeadlessGpu | BrowserDisplay::Headless
     ) {
-        command.args(["--headless=new", "--window-size=1440,900"]);
+        // Window bounds alone leave screen.width at Chrome's 800px default.
+        command.args([
+            "--headless=new",
+            "--window-size=1440,900",
+            "--screen-info={1440x900}",
+        ]);
         if cfg!(target_os = "linux") && display == BrowserDisplay::HeadlessGpu {
             command.arg("--use-angle=vulkan");
         }
@@ -302,6 +307,10 @@ mod tests {
                 mode == BrowserDisplay::Virtual
             );
             assert!(!args.iter().any(|arg| *arg == "--disable-gpu"));
+            assert_eq!(
+                args.iter().any(|arg| *arg == "--screen-info={1440x900}"),
+                matches!(mode, BrowserDisplay::HeadlessGpu | BrowserDisplay::Headless)
+            );
             assert_eq!(
                 args.iter().any(|arg| *arg == "--window-size=1440,900"),
                 matches!(mode, BrowserDisplay::HeadlessGpu | BrowserDisplay::Headless)

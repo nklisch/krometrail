@@ -45,3 +45,7 @@ stops on shutdown and respects the idle lifetime even when an abandoned
 server keeps running. Simulated time covers renewal past an hour and the
 idle cutoff. Two real claim-and-release cycles on the private desktop left
 it unclaimed after each cycle.
+
+Chrome still announced an 800 by 600 screen after increasing the headless
+window. The screen and window now both request 1440 by 900. A local page
+confirmed the screen dimensions. The launch test checks both headless modes.
