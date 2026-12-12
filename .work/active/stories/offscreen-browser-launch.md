@@ -24,3 +24,8 @@ temporary Chromium profile and its desktop ID is the returned profile name.
 Launch tests cover display isolation, profile validation and fallback after
 an unsuccessful probe. No GPU model, absolute tool path or remote endpoint
 is part of the contract.
+
+One NCU run exceeded the 15-second endpoint timeout while other jobs were
+running. The default readiness budget is now 20 seconds. Custom timeouts are
+unchanged. The opt-in NCU test verified the desktop's own DevToolsActivePort
+and deletion of its private Chromium profile on shutdown.

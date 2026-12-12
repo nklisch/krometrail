@@ -266,3 +266,31 @@ async fn opt_in_attach_stop_does_not_close_external_browser() {
     assert_eq!(outcome.closure(), krometrail_core::BrowserClosure::Detached);
     assert_eq!(outcome.quality(), krometrail_core::ShutdownQuality::Clean);
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn opt_in_ncu_receipt_owns_a_private_profile_until_shutdown() {
+    if std::env::var("KROMETRAIL_REAL_NCU_TESTS").as_deref() != Ok("1") {
+        return;
+    }
+    let _browser_lock = support::chrome::real_browser_lock().await;
+    let root = support::chrome::temporary_profile_root("ncu");
+    let launcher = SystemChromeLauncher::new(LauncherConfig::new(root.path()));
+    let request = LaunchBrowser {
+        display: krometrail_core::BrowserDisplay::Ncu,
+        ..LaunchBrowser::new(ManagedProfile::Temporary)
+    };
+    let mut launched = launcher.launch_owned(&request).await.unwrap();
+    let profile = launched.profile.path().to_owned();
+    assert!(profile.ends_with("chromium"));
+    assert!(profile.join("DevToolsActivePort").is_file());
+    assert_eq!(
+        launched.profile_kind(),
+        krometrail_cdp::launcher::ProfileLeaseKind::Temporary
+    );
+    launched.shutdown().await.unwrap();
+    assert!(
+        !profile.exists(),
+        "NCU did not clean up its private Chromium profile"
+    );
+}

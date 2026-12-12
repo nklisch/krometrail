@@ -28,7 +28,9 @@ impl LauncherConfig {
     pub fn new(profile_root: impl Into<PathBuf>) -> Self {
         Self {
             profile_root: profile_root.into(),
-            startup_timeout: Duration::from_secs(15),
+            // Private compositor startup can delay Chromium's endpoint past
+            // 15 seconds under load. Keep an explicit caller timeout authoritative.
+            startup_timeout: Duration::from_secs(20),
             shutdown_timeout: Duration::from_secs(3),
         }
     }
