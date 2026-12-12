@@ -1,7 +1,7 @@
 ---
 id: default-touch-capture-geometry
 kind: story
-stage: backlog
+stage: done
 tags: [browser, testing]
 parent: null
 depends_on: []
@@ -9,7 +9,7 @@ release_binding: null
 research_refs: []
 research_origin: null
 created: 2026-09-30
-updated: 2026-09-30
+updated: 2026-12-12
 ---
 
 # Default touch capability prevents capture geometry acquisition
@@ -24,15 +24,10 @@ did not clear touch emulation”. Capture geometry therefore fails before
 screencast startup. The discovery story isolates that failure from page control;
 it does not change viewport acknowledgement/clear semantics.
 
-Evidence: `~/.cache/dng-workstations/attached-page-evidence/geometry.log`,
-`geometry.mjs`, and the discovery story's stage-classified baseline notes.
-Investigate how observation of browser defaults should differ from validation of
-explicit override clearing while preserving the default-touch capability.
-No priority or implementation design has been accepted.
+Disabling touch emulation leaves native touch available. Report it in the
+effective viewport, and require touch capability when explicitly enabling it.
+A failed rollback invalidates old references, keeps the selection and observes
+actual geometry before capture resumes.
 
-The same no-override touch check also runs after `set_viewport` clear and during
-viewport rollback (`session/operations.rs`, clear observation and
-`rollback_viewport_or_fail_target`). On a default-touch host, a rollback
-observation may reject the restored browser defaults and cause
-`rollback_viewport_or_fail_target` to terminally fail the page. This is a
-code-reading hypothesis; that rollback journey has not been run.
+The viewport tests cover native counts zero, one and ten. Session tests exercise
+recording startup, a failed apply and failed rollback, then clear on the same tab.

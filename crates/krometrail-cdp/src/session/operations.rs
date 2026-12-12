@@ -942,6 +942,8 @@ async fn execute_non_local_operation(
                     .coordinator
                     .begin_geometry_transition(target_id, bound.attachment_generation)
             });
+            // A partial CDP write can move elements even if rollback later fails.
+            page_control.invalidate_target_snapshot(target_id);
             let applied = cancellation
                 .race(
                     state.connection_generation,
@@ -951,12 +953,11 @@ async fn execute_non_local_operation(
                 .await
                 .and_then(|result| result);
             if let Err(error) = applied {
-                rollback_viewport_or_fail_target(
+                rollback_viewport(
                     state,
                     shared,
                     Arc::clone(&transport),
                     &bound,
-                    &target_key,
                     previous,
                     geometry_transition,
                     startup_pending,
@@ -981,12 +982,11 @@ async fn execute_non_local_operation(
             {
                 Ok(effective) => effective,
                 Err(error) => {
-                    rollback_viewport_or_fail_target(
+                    rollback_viewport(
                         state,
                         shared,
                         Arc::clone(&transport),
                         &bound,
-                        &target_key,
                         previous,
                         geometry_transition,
                         startup_pending,
@@ -1007,12 +1007,11 @@ async fn execute_non_local_operation(
                 match crate::control::viewport::capture_geometry(effective.clone()) {
                     Ok(geometry) => geometry,
                     Err(error) => {
-                        rollback_viewport_or_fail_target(
+                        rollback_viewport(
                             state,
                             shared,
                             Arc::clone(&transport),
                             &bound,
-                            &target_key,
                             previous,
                             geometry_transition,
                             startup_pending,
@@ -1040,12 +1039,11 @@ async fn execute_non_local_operation(
             )
             .await
             {
-                rollback_viewport_or_fail_target(
+                rollback_viewport(
                     state,
                     shared,
                     Arc::clone(&transport),
                     &bound,
-                    &target_key,
                     previous,
                     geometry_transition,
                     startup_pending,
@@ -1078,7 +1076,6 @@ async fn execute_non_local_operation(
                 )
                 .await?;
             }
-            page_control.invalidate_target_snapshot(target_id);
             let observation = page_control
                 .observe_after_operation_with_geometry(
                     transport.as_ref(),
@@ -1283,23 +1280,28 @@ fn create_target_params(
     params
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn rollback_viewport_or_fail_target(
+async fn rollback_viewport(
     state: &mut SupervisorState,
     shared: &Arc<SessionShared>,
     transport: Arc<dyn CdpTransport>,
     bound: &crate::control::BoundTarget,
-    target_key: &str,
     previous: Option<krometrail_core::ViewportMetrics>,
     geometry_transition: Option<crate::capture::CaptureGeometryTransition>,
     startup_pending: bool,
 ) {
+    let restored =
+        crate::control::viewport::apply_viewport(transport.as_ref(), bound, previous).await;
+    if let Err(error) = &restored {
+        tracing::warn!(event = "viewport_rollback_failed", target_id = %bound.target_id, %error,
+            "viewport rollback failed, observing actual geometry");
+    }
+    // A failed emulation command says nothing about the attachment. Keep its
+    // selection and only resume frame attribution with observed geometry.
     let restored_geometry = async {
-        crate::control::viewport::apply_viewport(transport.as_ref(), bound, previous).await?;
         let effective = crate::control::viewport::observe_effective_viewport(
             transport.as_ref(),
             bound,
-            previous,
+            restored.ok().and(previous),
         )
         .await?;
         crate::control::viewport::capture_geometry(effective)
@@ -1321,22 +1323,10 @@ async fn rollback_viewport_or_fail_target(
             )
             .await;
         }
-        return;
+    } else {
+        tracing::warn!(event = "viewport_geometry_unknown", target_id = %bound.target_id,
+            "capture awaits a successful geometry refresh or viewport change");
     }
-    tracing::error!(
-        event = "viewport_rollback_failed",
-        target_id = %bound.target_id,
-        "viewport rollback failed; terminating affected target"
-    );
-    let _ = commit_supervisor_input(
-        state,
-        SupervisorInput::TargetAttachFailed {
-            target_key: target_key.to_owned(),
-        },
-        transport,
-        shared,
-    )
-    .await;
 }
 
 fn viewport_failure_result(

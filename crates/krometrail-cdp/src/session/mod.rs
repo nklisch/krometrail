@@ -2703,13 +2703,41 @@ mod tests {
                 .iter()
                 .all(|status| status.state() != CaptureStreamState::Failed)
         );
-        assert!(
-            coordinator.statuses().is_empty(),
-            "the independently failed target stops its capture stream without reporting a frame-envelope failure"
+        assert_eq!(
+            coordinator.statuses()[0].state(),
+            CaptureStreamState::Capturing
+        );
+        assert_eq!(
+            state.selected_target().unwrap().target.target.id(),
+            target_id
         );
         assert_eq!(
             state.targets_by_key["geometry-target"].target.lifecycle,
-            TargetLifecycle::Failed
+            TargetLifecycle::Attached
+        );
+        let recovered = execute_operation_unfenced(
+            &mut page_control,
+            &mut state,
+            Arc::clone(&transport) as Arc<dyn CdpTransport>,
+            &shared,
+            BrowserOperationRequest::SetViewport(krometrail_core::SetViewportRequest {
+                target: PageSelection::Selected,
+                viewport: ViewportOverride::Clear,
+            }),
+            &cancellation,
+            OperationExecutionContext::default(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(recovered, BrowserOperationResult::SetViewport(result)
+            if matches!(result.operation.outcome, PageOperationOutcome::Succeeded(_)))
+        );
+        assert_eq!(
+            coordinator
+                .geometry_for_test(target_id, attachment_generation)
+                .unwrap(),
+            (native_geometry, false)
         );
         assert!(observer.gaps.lock().unwrap().is_empty());
         assert_eq!(sink.log.lock().unwrap().len(), 0);

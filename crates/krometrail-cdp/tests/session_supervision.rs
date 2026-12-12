@@ -1607,7 +1607,7 @@ async fn reconnect_keeps_identity_when_visibility_fails_and_page_use_recovers() 
 }
 
 #[tokio::test]
-async fn default_ten_touch_points_report_geometry_failure_without_losing_control() {
+async fn default_ten_touch_points_allow_recording_and_control() {
     use krometrail_core::{BrowserOperationContext, BrowserOperationRequest, ListPagesRequest};
     let transport = Arc::new(support::scripted_cdp::ScriptedCdp::chrome());
     transport.hold_events_open();
@@ -1622,17 +1622,9 @@ async fn default_ten_touch_points_report_geometry_failure_without_losing_control
     );
     let session = attachment_session(transport.clone()).await;
     let status =
-        wait_for_capture_state(&session, krometrail_core::CaptureStreamState::Failed).await;
-    let failure = status.failure().unwrap();
-    assert_eq!(
-        failure.stage(),
-        krometrail_core::CaptureFailureStage::Geometry
-    );
-    assert_eq!(
-        failure.cause().message.as_str(),
-        "browser did not clear touch emulation"
-    );
-    assert!(start_params(&transport).is_empty());
+        wait_for_capture_state(&session, krometrail_core::CaptureStreamState::Capturing).await;
+    assert!(status.failure().is_none());
+    assert_eq!(start_params(&transport).len(), 1);
     assert_eq!(
         session.status().await.unwrap().selected_target_id,
         Some(status.target_id())
@@ -1880,7 +1872,9 @@ async fn viewport_change_restarts_pending_geometry_or_screencast_with_current_ov
         let transport = Arc::new(support::scripted_cdp::ScriptedCdp::chrome());
         transport.hold_events_open();
         if geometry_held {
-            transport.set_geometry(1024, 768, 1.0, 1);
+            transport.push_response("Runtime.evaluate", json!({"result":{"value":2}}));
+            transport.push_response("Runtime.evaluate", json!({"result":{"value":"visible"}}));
+            transport.push_failure("Runtime.evaluate", TransportError::CommandFailed);
             transport.hold_method_call("Runtime.evaluate", 3);
         } else {
             transport.hold_method("Page.startScreencast");
@@ -1895,7 +1889,6 @@ async fn viewport_change_restarts_pending_geometry_or_screencast_with_current_ov
             transport.wait_for_command("Page.startScreencast").await;
         }
         let id = session.status().await.unwrap().selected_target_id.unwrap();
-        // Touch-enabled metrics make the old no-override observation invalid if it resumes.
         transport.set_geometry(1024, 768, 1.0, 1);
         if geometry_held || completion_wins {
             transport.hold_method("Emulation.setDeviceMetricsOverride");

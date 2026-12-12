@@ -229,12 +229,6 @@ fn decode_effective_viewport(
                 "browser did not apply the requested viewport metrics",
             ));
         }
-    } else if effective.touch {
-        return Err(operation_error(
-            ErrorCode::TargetFailed,
-            target_id,
-            "browser did not clear touch emulation",
-        ));
     }
     Ok(effective)
 }
@@ -266,7 +260,9 @@ fn viewport_mismatch(expected: ViewportMetrics, effective: &EffectiveViewport) -
             - expected.device_scale_factor().get())
         .abs()
             > 0.01,
-        touch: effective.touch != expected.touch(),
+        // CDP disabling emulation restores the device's native input. A positive
+        // maxTouchPoints is evidence of capability, not of an active override.
+        touch: expected.touch() && !effective.touch,
     }
 }
 
@@ -439,13 +435,13 @@ mod tests {
 
     #[test]
     fn viewport_mismatch_facts_distinguish_geometry_scale_and_touch() {
-        let expected = ViewportMetrics::new(390, 844, 1.0, false, false).unwrap();
+        let expected = ViewportMetrics::new(390, 844, 1.0, false, true).unwrap();
         let effective = EffectiveViewport {
             css_size: CssSize::new(384.0, 843.0).unwrap(),
             layout_css_size: CssSize::new(391.0, 843.0).unwrap(),
             device_scale_factor: DeviceScaleFactor::new(2.0).unwrap(),
             mobile: false,
-            touch: true,
+            touch: false,
             override_active: true,
             viewport_meta_present: true,
             metrics_fallback: false,
@@ -463,17 +459,25 @@ mod tests {
     }
 
     #[test]
-    fn clear_rejects_remaining_touch_emulation() {
-        assert!(decode_effective_viewport(
-            &json!({"result":{
-                "cssVisualViewport":{"clientWidth":1440,"clientHeight":900},
-                "cssLayoutViewport":{"clientWidth":1440,"clientHeight":900}
-            }}),
-            &json!({"result":{"result":{"value":{"layoutWidth":1440,"layoutHeight":900,"scale":1.0,"touchPoints":1,"viewportMetaPresent":true}}}}),
+    fn native_touch_survives_clear_and_desktop_overrides() {
+        for declared in [
             None,
-            target(),
-        )
-        .is_err());
+            Some(ViewportMetrics::new(1440, 900, 1.0, false, false).unwrap()),
+        ] {
+            for points in [0, 1, 10] {
+                let effective = decode_effective_viewport(
+                    &json!({"result":{
+                        "cssVisualViewport":{"clientWidth":1440,"clientHeight":900},
+                        "cssLayoutViewport":{"clientWidth":1440,"clientHeight":900}
+                    }}),
+                    &json!({"result":{"result":{"value":{"layoutWidth":1440,"layoutHeight":900,"scale":1.0,"touchPoints":points,"viewportMetaPresent":true}}}}),
+                    declared,
+                    target(),
+                ).unwrap();
+                assert_eq!(effective.touch, points > 0);
+                assert_eq!(effective.override_active, declared.is_some());
+            }
+        }
     }
 
     #[test]
