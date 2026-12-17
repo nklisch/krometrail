@@ -6,7 +6,8 @@ page, frame, or resource boundary.
 - Call `list_managed_profiles` before launch when prior login or site state may matter. Results are
   reusable profile identities plus an `in_use` flag, a privacy-bounded `holder` identity when held
   (for example `claude-code (pid 12345)`), and `protected: true` when session protection disables
-  `evaluate_page` and JS wait conditions; they never expose profile paths or contents.
+  `evaluate_page` and JS wait conditions (use `read_dom` for bounded safe DOM state, attributes,
+  and opaque image metadata on protected profiles); they never expose profile paths or contents.
   Omitted launch profile selection keeps the ergonomic reusable `default` profile when no
   `browser_slot` is passed (named `browser_slot` calls default to `temporary` unless `profile` is
   explicitly provided). Use the shared `agents` reusable profile

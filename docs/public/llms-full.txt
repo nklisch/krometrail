@@ -323,7 +323,7 @@ Important details:
 
 - Pass `profile` explicitly whenever `browser_slot` is also used — a named `browser_slot` without an explicit `profile` defaults to a disposable temporary profile whose cookies are deleted on stop.
 - Cookies and storage from `krometrail profile open` carry into `headless_gpu`, `headless`, `virtual`, and `desktop`. If a provider site behaves differently under `HeadlessChrome` (or requires fine pointer/hover media), use `display: "virtual"` (offscreen headed Chrome under Gamescope, preserving the host keyring desktop identity) instead of `display: "ncu"` — NCU always creates a disposable temporary profile.
-- Because `agents` enables session protection by default, `evaluate_page` and JavaScript page wait conditions are refused on it so no agent can lift cookies or storage tokens; use `snapshot_page`, `query_page`, `inspect_page`, `take_screenshot`, and text/semantic/element/navigation waits instead.
+- Because `agents` enables session protection by default, `evaluate_page` and JavaScript page wait conditions are refused on it so no agent can lift cookies or storage tokens; use `read_dom` (bounded DOM state, safe allowlisted attributes, and opaque image filename/UUID metadata), `snapshot_page`, `query_page`, `inspect_page`, `take_screenshot`, and text/semantic/element/navigation waits instead.
 - Only one harness or window can hold `agents` at a time. If another harness or `krometrail profile open` holds it, `start_browser` fails with `profile_in_use` naming the current holder (for example `claude-code (pid 12345)`), and `list_managed_profiles` reports the same holder so the agent can wait or report who holds it. Always call `stop_browser` when finished so other harnesses can reuse the profile.
 
 ### When a login expires

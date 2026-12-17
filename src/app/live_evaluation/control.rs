@@ -842,6 +842,7 @@ fn analyze_operation(result: &BrowserOperationResult) -> OperationAnalysis {
         | BrowserOperationResult::SnapshotPage(_)
         | BrowserOperationResult::TakeScreenshot(_)
         | BrowserOperationResult::EvaluatePage(_)
+        | BrowserOperationResult::ReadDom(_)
         | BrowserOperationResult::ListPages(_) => OperationAnalysis {
             operation_succeeded: true,
             requires_embedded_observation: false,
@@ -883,6 +884,14 @@ fn request_for_scenario(
         BrowserOperationKind::EvaluatePage => BrowserOperationRequest::EvaluatePage(
             ReadOnlyEvaluationRequest::new(context.target_id, "window.fixtureState", false)?,
         ),
+        BrowserOperationKind::ReadDom => {
+            BrowserOperationRequest::ReadDom(krometrail_core::ReadDomRequest::new(
+                target,
+                "body",
+                krometrail_core::DEFAULT_READ_DOM_LIMIT,
+                krometrail_core::DEFAULT_READ_DOM_DEPTH,
+            )?)
+        }
         BrowserOperationKind::ObserveLive => {
             BrowserOperationRequest::ObserveLive(LiveObservationRequest::new(context.target_id))
         }

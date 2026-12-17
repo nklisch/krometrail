@@ -4,6 +4,7 @@ mod assets;
 mod batch;
 mod contexts;
 mod control;
+mod dom;
 mod events;
 mod interaction;
 mod local_io;
@@ -35,6 +36,12 @@ pub use control::{
     InteractionTiming, ListPagesRequest, NavigatePageRequest, OpenDialogState, PageChange,
     PageOperationOutcome, PageOperationResult, PageSelection, PageStatus, ReloadPageRequest,
     SHARED_AGENT_PROFILE_NAME, SelectPageRequest,
+};
+pub use dom::{
+    DEFAULT_READ_DOM_DEPTH, DEFAULT_READ_DOM_LIMIT, MAX_READ_DOM_ATTR_BYTES, MAX_READ_DOM_DEPTH,
+    MAX_READ_DOM_FILENAME_BYTES, MAX_READ_DOM_LIMIT, MAX_READ_DOM_SELECTOR_BYTES,
+    MAX_READ_DOM_TEXT_BYTES, MAX_READ_DOM_TOTAL_NODES, READ_DOM_SAFE_ATTRIBUTES, ReadDomElement,
+    ReadDomRequest, ReadDomResult,
 };
 pub use events::{
     BROWSER_EVENT_REGISTRY, BrowserDialogType, BrowserEvent, BrowserEventBatch, BrowserEventClass,

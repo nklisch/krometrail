@@ -153,6 +153,7 @@ fn project_result(
         | BrowserOperationResult::QueryPage(_)
         | BrowserOperationResult::TakeScreenshot(_)
         | BrowserOperationResult::EvaluatePage(_)
+        | BrowserOperationResult::ReadDom(_)
         | BrowserOperationResult::ObserveLive(_)
         | BrowserOperationResult::ListPages(_)
         | BrowserOperationResult::ListPageContexts(_)

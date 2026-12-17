@@ -276,7 +276,8 @@ The control capability provides operations for:
 
 - obtain the current structured snapshot;
 - take a screenshot of the viewport, full page, element, or region;
-- evaluate JavaScript in the page context;
+- evaluate JavaScript in the page context (disabled on session-protected profiles);
+- read bounded, privacy-safe DOM element state, allowlisted attributes, and opaque image filename/UUID metadata (`read_dom`, available on protected and unprotected profiles alike);
 - inspect current URL, title, viewport, and navigation state.
 - inspect privacy-bounded page assets and frame structure;
 - read or write the selected page clipboard only through an explicit tool request;

@@ -13,8 +13,8 @@ use super::{
     ListPageAssetsRequest, ListPageContextsRequest, ListPagesRequest, LiveObservation,
     LiveObservationRequest, NavigatePageRequest, PageAssetInventory, PageContextInventory,
     PageFrameInventory, PageOperationResult, PageSelection, PageSnapshot, PageState, PageStatus,
-    PressKeysRequest, QueryPageRequest, QueryPageResult, ReadClipboardRequest,
-    ReadOnlyEvaluationRequest, ReloadPageRequest, ScreenshotRequest, ScrollRequest,
+    PressKeysRequest, QueryPageRequest, QueryPageResult, ReadClipboardRequest, ReadDomRequest,
+    ReadDomResult, ReadOnlyEvaluationRequest, ReloadPageRequest, ScreenshotRequest, ScrollRequest,
     SelectOptionRequest, SelectPageRequest, SetViewportRequest, SnapshotPageRequest,
     UploadFilesRequest, ViewportOperationResult, WaitForDownloadRequest, WaitForPageRequest,
     WaitForPageResult, WaitRequest, WaitResult, WriteClipboardRequest,
@@ -83,6 +83,7 @@ selected_field!(SnapshotPageRequest, target);
 selected_field!(QueryPageRequest, target);
 selected_field!(LiveObservationRequest, target);
 selected_field!(ReadOnlyEvaluationRequest, target);
+selected_field!(ReadDomRequest, target);
 selected_field!(ScreenshotRequest, page);
 selected_field!(ClosePageRequest, target);
 selected_field!(NavigatePageRequest, target);
@@ -351,6 +352,9 @@ define_browser_operations! {
     },
     EvaluatePage(ReadOnlyEvaluationRequest) => EvaluationResult {
         stable_name: "evaluate_page", description: "Evaluate a bounded read-only JavaScript expression in the page.", mutability: ReadOnly, evidence: RequestedOnly, scope: Page, batchable: true, action: None,
+    },
+    ReadDom(ReadDomRequest) => ReadDomResult {
+        stable_name: "read_dom", description: "Read bounded safe DOM state, attributes, and opaque image metadata for matching elements; works on protected profiles.", mutability: ReadOnly, evidence: RequestedOnly, scope: Page, batchable: true, action: None,
     },
     ObserveLive(LiveObservationRequest) => LiveObservation {
         stable_name: "observe_live", description: "Capture current page state, snapshot, and screenshot together.", mutability: ReadOnly, evidence: LiveObservation, scope: Page, batchable: false, action: None,

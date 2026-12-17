@@ -20,6 +20,7 @@ mod batch;
 mod clipboard;
 mod contexts;
 mod dialog;
+mod dom;
 mod evaluation;
 mod form;
 mod interaction;
@@ -192,6 +193,15 @@ impl PageControl {
                         state.connection_generation,
                         bound.target_id,
                         self.evaluate(transport, &bound, request, started_at),
+                    )
+                    .await?
+            }
+            BrowserOperationRequest::ReadDom(request) => {
+                cancel
+                    .race(
+                        state.connection_generation,
+                        bound.target_id,
+                        self.read_dom(transport, &bound, request, started_at),
                     )
                     .await?
             }

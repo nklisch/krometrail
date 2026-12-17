@@ -118,8 +118,10 @@ user's personal browser:
   via Gamescope) with the named profile. Never use `display: "ncu"` with a reusable profile (NCU
   owns a disposable temporary profile).
 - Protected profiles (enabled by default on `agents`) refuse `evaluate_page` and arbitrary JS wait
-  conditions so no agent can read cookies or storage tokens; use `snapshot_page`, `query_page`,
-  `inspect_page`, `take_screenshot`, and text/semantic/element/navigation waits instead.
+  conditions so no agent can read cookies or storage tokens; use `read_dom` (bounded DOM state,
+  allowlisted safe attributes, and opaque image filename/UUID metadata), `snapshot_page`,
+  `query_page`, `inspect_page`, `take_screenshot`, and text/semantic/element/navigation waits
+  instead.
 - Only one harness can hold `agents` at a time. If `start_browser` returns `profile_in_use`, check
   the holder named in the error (or `list_managed_profiles`), wait for it to finish, or report who
   holds it. Call `stop_browser` promptly when finished so other harnesses can use the profile.
@@ -163,7 +165,7 @@ or use `{"focus":"foreground"}` when the user wants automatic tab switching.
 - Lifecycle/pages: `list_managed_profiles`, `start_browser`, `attach_browser`, `browser_status`,
   `stop_browser`, `list_pages`, `list_page_contexts`, `wait_for_page`, `create_page`, `select_page`,
   `activate_page`, `close_page`
-- Current state: `inspect_page`, `query_page`, `snapshot_page`, `take_screenshot`, `observe_live`, `evaluate_page`
+- Current state: `inspect_page`, `query_page`, `snapshot_page`, `read_dom`, `take_screenshot`, `observe_live`, `evaluate_page`
 - Context detail: `list_frames`, `list_page_assets`
 - Navigation tools include `navigate_page`, `reload_page`, `go_back` and `go_forward`. On `navigate_page`, `timeout_ms` sets the server response deadline from 1 to 60000 ms. The default is 12000 ms. Try 30000 for a server that compiles on first load.
 - Interaction: `click`, `fill`, `press_keys`, `select_option`, `hover`, `drag`, `scroll`,

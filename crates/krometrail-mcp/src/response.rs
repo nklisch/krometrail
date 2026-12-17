@@ -1266,6 +1266,7 @@ fn project_operation(
             Ok(projection)
         }
         BrowserOperationResult::EvaluatePage(value) => serializable(*value),
+        BrowserOperationResult::ReadDom(value) => serializable(*value),
         BrowserOperationResult::ObserveLive(value) => {
             let (result, warnings, image) = project_live_observation(
                 *value,
