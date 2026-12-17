@@ -275,20 +275,21 @@ The control capability provides operations for:
 ### Inspection
 
 - obtain the current structured snapshot;
-- take a screenshot of the viewport, full page, element, or region;
+- take a screenshot of the viewport, full page, element, or region, optionally saving the encoded JPEG or PNG atomically to a caller-supplied `output_path` (returning byte size and SHA-256) that survives `stop_browser`;
 - evaluate JavaScript in the page context (disabled on session-protected profiles);
 - read bounded, privacy-safe DOM element state, allowlisted attributes, and opaque image filename/UUID metadata (`read_dom`, available on protected and unprotected profiles alike);
 - inspect current URL, title, viewport, and navigation state.
 - inspect privacy-bounded page assets and frame structure;
 - read or write the selected page clipboard only through an explicit tool request;
-- observe popup and download lifecycle metadata and retrieve completed local download resources within the
-  managed session boundary.
+- observe popup and download lifecycle metadata, retrieve bounded completed download resources (up to 64 MiB) within the managed session boundary, and stream any completed managed download (up to 4 GiB) to a caller-supplied `output_path` via `save_download`, returning byte size and SHA-256 and surviving `stop_browser`.
 
 Managed download observation activates with the managed session itself, before any interaction can
 dispatch, so a download triggered by the first interaction is already observable. Download inventories
 carry a never-absent cursor seeded like the page cursor: an empty inventory still anchors a wait.
 `wait_for_download` requires an explicit `after` cursor, taken from `list_downloads` or from an
-interaction postcondition's `downloads.cursor_before`.
+interaction postcondition's `downloads.cursor_before`, and accepts timeouts up to 15 minutes (900,000 ms).
+Downloads larger than the 64 MiB in-memory resource ceiling omit `resource_uri` and remain exportable via
+`save_download`, which streams directly in fixed-size chunks without loading the file into memory.
 
 Page-asset acquisition remains bounded and complete before presentation. Concise responses include a small row
 sample, deterministic counts by asset kind, and separate source-versus-presentation omission counts. Expanded
@@ -345,7 +346,13 @@ case. Presets do not imply user-agent emulation; custom metrics and clear retain
 - upload a file;
 - accept or dismiss a browser dialog.
 
-Upload resolves a semantic affordance to its associated native `input[type=file]` when the relationship is bounded and unique, or fails with guidance naming the required native target.
+Click never retries itself and reports `dispatched` (`yes`, `no`, or `unknown`) on every reply, including
+failures. Passing an optional single-use `guard_key` durably claims that key on disk outside the disposable
+recording cache before `mousePressed` is handed to Chrome; any later click carrying the same key is refused
+before touching the page with `click_guard_reused`, `retry: never`, and `dispatched: no`, even across browser
+stop, crashes, or process restarts.
+
+Upload resolves a semantic affordance to its associated native `input[type=file]` when the relationship is bounded and unique, or fails with guidance naming the required native target. Passing `via_chooser: true` intercepts Chrome's native file chooser (`Page.setInterceptFileChooserDialog`), clicks the target control, awaits `Page.fileChooserOpened` (working headless even when the page creates and immediately removes the supporting `<input type="file">`), attaches the validated local files to the intercepted `backendNodeId`, and restores interception state on exit.
 
 Fill supports native date/time inputs through browser-validated complete values and dispatches bubbled `input` and `change` events.
 
@@ -378,12 +385,14 @@ responsible for the paths they supply.
 - wait for a page condition;
 - wait for network quiet when explicitly requested.
 
-Semantic waits are satisfied by any match for `present` or no match for `absent` in that full tree.
+Condition waits (`text`, `element`, `semantic`, `navigation`, `page`, and `network_quiet`) accept timeouts up
+to 15 minutes (900,000 ms) with an optional `poll_interval` defaulting to 500 ms, returning immediately upon
+matching without caller-side polling; `elapsed` waits stay capped at 120,000 ms. Semantic waits are satisfied by any match for `present` or no match for `absent` in that full tree.
 Structured queries return actionable references; semantic waits observe the full tree and return
 none. Their result reports the observed query outcome and match count but never carries an
 actionable reference; callers follow with `query_page` before acting. Bounded
 snapshot-acquisition failures fail the wait explicitly with narrowing guidance, while a transient
-stale capture is retried at the next poll.
+stale capture (including transient DOM replacement on CSS-selector or unscoped text waits) is retried at the next poll.
 
 ### Batching
 
