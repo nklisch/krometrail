@@ -957,7 +957,7 @@ mod tests {
         let config = McpConfig::default();
         let schema = operation_input_schema(BrowserOperationKind::Wait, &config).unwrap();
         assert_eq!(schema["properties"]["timeout"]["minimum"], 1);
-        assert_eq!(schema["properties"]["timeout"]["maximum"], 120_000);
+        assert_eq!(schema["properties"]["timeout"]["maximum"], 900_000);
         assert_eq!(schema["properties"]["poll_interval"]["minimum"], 10);
         assert_eq!(schema["properties"]["poll_interval"]["maximum"], 5_000);
         let schema = Value::Object(schema.as_ref().clone());
