@@ -1,6 +1,6 @@
 use krometrail_core::{
-    ClickRequest, CssPoint, DragRequest, HoverRequest, Modifiers, MouseButton, Result, ScrollDelta,
-    ScrollRequest,
+    ClickGuardKey, ClickRequest, CssPoint, DispatchStatus, DragRequest, HoverRequest,
+    InteractionId, Modifiers, MouseButton, Result, ScrollDelta, ScrollRequest, SessionId,
 };
 use serde_json::{Map, Value, json};
 
@@ -10,20 +10,33 @@ use super::{
     navigation::OperationCancellation,
     transport_error,
 };
-use crate::transport::{CdpTransport, TransportError};
+use crate::{
+    session::click_guard::ClickGuardStore,
+    transport::{CdpTransport, TransportError},
+};
 use krometrail_core::ErrorCode;
 
 const DRAG_STEPS: usize = 5;
+
+pub(super) struct ClickGuardContext<'a> {
+    pub(super) store: &'a ClickGuardStore,
+    pub(super) key: &'a ClickGuardKey,
+    pub(super) session_id: SessionId,
+    pub(super) interaction_id: InteractionId,
+}
 
 pub(super) async fn click(
     transport: &dyn CdpTransport,
     bound: &BoundTarget,
     request: &ClickRequest,
     target: &ResolvedTarget,
+    guard: Option<ClickGuardContext<'_>>,
     cancel: &OperationCancellation,
     generation: u64,
-) -> Result<()> {
-    let point = target.point(bound.target_id)?;
+) -> Result<DispatchStatus> {
+    let point = target
+        .point(bound.target_id)
+        .map_err(|error| error.with_dispatched(DispatchStatus::No))?;
     mouse_event(
         transport,
         bound,
@@ -37,11 +50,37 @@ pub(super) async fn click(
         cancel,
         generation,
     )
-    .await?;
+    .await
+    .map_err(|error| error.with_dispatched(DispatchStatus::No))?;
+    if transport.is_closed() {
+        return Err(transport_error(
+            TransportError::Disconnected,
+            ErrorCode::BrowserDisconnected,
+            bound.target_id,
+        )
+        .with_dispatched(DispatchStatus::No));
+    }
+    // Durable barrier: for a guarded click, claim the key on disk and fsync BEFORE any mousePressed
+    // byte reaches Chrome so a crash or replay can never submit a second paid action.
+    let claim = match guard.as_ref() {
+        Some(guard) => Some(
+            guard
+                .store
+                .claim(
+                    guard.key,
+                    guard.session_id,
+                    bound.target_id,
+                    guard.interaction_id,
+                )
+                .await?,
+        ),
+        None => None,
+    };
     let buttons = button_mask(request.button);
     // The interaction executor may stop awaiting dispatch when a JavaScript dialog opens. Poll the
     // stateful press/release pair together so cancellation can happen before the press or after the
     // release has been queued, but never leave Chrome with only half of the gesture dispatched.
+    // Never retry mousePressed/mouseReleased: a single attempt is sent and reported honestly.
     let results = futures_util::future::join_all([
         gesture_mouse_event(
             transport,
@@ -69,10 +108,28 @@ pub(super) async fn click(
         ),
     ])
     .await;
+    let mut dispatched = DispatchStatus::Yes;
     for result in results {
-        result?;
+        match result {
+            Ok(DispatchStatus::Yes) => {}
+            Ok(DispatchStatus::Unknown | DispatchStatus::No) => {
+                dispatched = DispatchStatus::Unknown;
+            }
+            Err(error) => {
+                if let (Some(guard), Some(claim)) = (guard.as_ref(), claim.as_ref()) {
+                    guard
+                        .store
+                        .record_outcome(claim, DispatchStatus::Unknown)
+                        .await;
+                }
+                return Err(error.with_dispatched(DispatchStatus::Unknown));
+            }
+        }
     }
-    Ok(())
+    if let (Some(guard), Some(claim)) = (guard.as_ref(), claim.as_ref()) {
+        guard.store.record_outcome(claim, dispatched).await;
+    }
+    Ok(dispatched)
 }
 
 pub(super) async fn hover(
@@ -305,12 +362,11 @@ async fn mouse_event(
 }
 
 /// Dispatch one half of a stateful pointer gesture. A lost command
-/// acknowledgement (`TransportError::CommandFailed`) after the command was
-/// accepted for sending is not a dispatch failure: Chrome queues the input
-/// before acknowledging it, and the response is routinely lost when the
-/// gesture itself suspends the page (for example a click handler opening a
-/// popup that steals focus). The post-action observation reports whatever
-/// evidence remains reachable. Every other failure stays hard.
+/// acknowledgement (`TransportError::CommandFailed` or `TransportError::Timeout`)
+/// after the command was accepted for sending does not prove whether Chrome
+/// processed the input: report [`DispatchStatus::Unknown`] honestly instead of
+/// claiming confirmed dispatch or retrying. Every other failure stays hard with
+/// `dispatched: Unknown` because the command was already handed to transport.
 #[allow(clippy::too_many_arguments)]
 async fn gesture_mouse_event(
     transport: &dyn CdpTransport,
@@ -323,7 +379,7 @@ async fn gesture_mouse_event(
     click_count: u8,
     cancel: &OperationCancellation,
     generation: u64,
-) -> Result<()> {
+) -> Result<DispatchStatus> {
     let params = mouse_event_params(
         bound,
         event_type,
@@ -342,22 +398,22 @@ async fn gesture_mouse_event(
         cancel,
         generation,
     )
-    .await?
+    .await
+    .map_err(|error| error.with_dispatched(DispatchStatus::Unknown))?
     {
-        Ok(_) => Ok(()),
+        Ok(_) => Ok(DispatchStatus::Yes),
         Err(TransportError::CommandFailed | TransportError::Timeout) => {
             tracing::debug!(
                 target_id = %bound.target_id,
                 event_type,
-                "pointer gesture acknowledgement was lost; treating the input as dispatched"
+                "pointer gesture acknowledgement was lost; reporting dispatch as unknown"
             );
-            Ok(())
+            Ok(DispatchStatus::Unknown)
         }
-        Err(error) => Err(transport_error(
-            error,
-            ErrorCode::InteractionFailed,
-            bound.target_id,
-        )),
+        Err(error) => Err(
+            transport_error(error, ErrorCode::InteractionFailed, bound.target_id)
+                .with_dispatched(DispatchStatus::Unknown),
+        ),
     }
 }
 

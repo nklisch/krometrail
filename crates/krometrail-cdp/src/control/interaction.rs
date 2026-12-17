@@ -1,10 +1,10 @@
 use krometrail_core::{
     ActionDefinition, ActionabilityRequirement, BROWSER_OPERATION_REGISTRY, BrowserActionRequest,
     BrowserOperationKind, BrowserOperationRequest, BrowserOperationResult, CompletionKind,
-    CoordinateSpace, CssPoint, ErrorCode, InteractionId, InteractionLocator, InteractionOutcome,
-    InteractionPostcondition, InteractionRecord, InteractionResult, LiveObservationRequest,
-    LocatorSummary, NonEmptyText, ObservationContext, PageSelection, Result, SanitizedParameters,
-    SideChannelSignals, TargetId, TargetVisibility,
+    CoordinateSpace, CssPoint, DispatchStatus, ErrorCode, InteractionId, InteractionLocator,
+    InteractionOutcome, InteractionPostcondition, InteractionRecord, InteractionResult,
+    LiveObservationRequest, LocatorSummary, NonEmptyText, ObservationContext, PageSelection,
+    Result, SanitizedParameters, SideChannelSignals, TargetId, TargetVisibility,
 };
 use serde_json::{Value, json};
 
@@ -15,7 +15,7 @@ use super::{
     snapshot::{ReferenceRequirement, ResolvedNode, quad_bounds},
     transport_error,
 };
-use crate::session::OperationExecutionContext;
+use crate::session::{OperationExecutionContext, click_guard::ClickGuardStore};
 use crate::{
     SupervisorState,
     events::{
@@ -97,6 +97,7 @@ impl PageControl {
         &mut self,
         transport: &dyn CdpTransport,
         browser_events: &SessionDomainAuthority,
+        click_guards: &ClickGuardStore,
         state: &SupervisorState,
         request: BrowserOperationRequest,
         cancel: &OperationCancellation,
@@ -108,9 +109,11 @@ impl PageControl {
         Option<TargetVisibility>,
         InteractionDispatchBaselines,
     )> {
+        let is_click = matches!(request, BrowserOperationRequest::Click(_));
         self.execute_interaction_request_inner(
             transport,
             browser_events,
+            click_guards,
             state,
             request,
             cancel,
@@ -122,6 +125,9 @@ impl PageControl {
         .map_err(|mut error| {
             error.context.session_id = Some(self.session_id);
             error.context.interaction_id = Some(interaction_id);
+            if is_click && error.dispatched.is_none() {
+                error.dispatched = Some(DispatchStatus::No);
+            }
             error
         })
     }
@@ -131,6 +137,7 @@ impl PageControl {
         &mut self,
         transport: &dyn CdpTransport,
         browser_events: &SessionDomainAuthority,
+        click_guards: &ClickGuardStore,
         state: &SupervisorState,
         request: BrowserOperationRequest,
         cancel: &OperationCancellation,
@@ -145,6 +152,16 @@ impl PageControl {
         let plan = interaction_plan(&request)?;
         let deadline = execution_context.deadline;
         let bound = bind_target(state, plan.target)?;
+        // Check a guarded click's single-use key BEFORE touching the page (activating, resolving,
+        // or moving the mouse) so a replayed key is always refused with `click_guard_reused` and
+        // `dispatched: no`.
+        if let BrowserOperationRequest::Click(click) = &request
+            && let Some(guard_key) = click.guard_key.as_ref()
+        {
+            click_guards
+                .check_available(guard_key, self.session_id, Some(bound.target_id))
+                .await?;
+        }
         let generation = state.connection_generation;
         let prepared_visibility = if matches!(
             plan.action.category,
@@ -253,33 +270,64 @@ impl PageControl {
         // must not be attributed to this interaction.
         let signal_floor = browser_events.observed_now();
         let dispatch_time = self.session_time()?;
+        let is_click = plan.kind == BrowserOperationKind::Click;
         let dispatch = async {
             if let Some(events) = dialog_events.as_mut() {
                 tokio::select! {
-                    result = self.dispatch_action(transport, &bound, &request, &resolved, cancel, generation) => {
-                        result?;
-                        Ok(false)
+                    result = self.dispatch_action(
+                        transport,
+                        &bound,
+                        &request,
+                        &resolved,
+                        click_guards,
+                        interaction_id,
+                        cancel,
+                        generation,
+                    ) => {
+                        let dispatched = result?;
+                        Ok((false, dispatched))
                     }
                     event = cancel.race(generation, bound.target_id, events.recv()) => {
-                        dialog_event_opened(event, bound.target_id)
+                        let blocked = dialog_event_opened(event, bound.target_id)
+                            .map_err(|error| {
+                                if is_click {
+                                    error.with_dispatched(DispatchStatus::Unknown)
+                                } else {
+                                    error
+                                }
+                            })?;
+                        let dispatched = is_click.then_some(DispatchStatus::Unknown);
+                        Ok((blocked, dispatched))
                     }
                 }
             } else {
-                self.dispatch_action(transport, &bound, &request, &resolved, cancel, generation)
+                let dispatched = self
+                    .dispatch_action(
+                        transport,
+                        &bound,
+                        &request,
+                        &resolved,
+                        click_guards,
+                        interaction_id,
+                        cancel,
+                        generation,
+                    )
                     .await?;
-                Ok(false)
+                Ok((false, dispatched))
             }
         };
-        let mut observation_blocked = if plan.kind == BrowserOperationKind::HandleDialog {
-            dispatch.await?
-        } else {
-            match tokio::time::timeout(INTERACTION_PHASE_WINDOW, dispatch).await {
-                Ok(result) => result?,
-                // A modal can block the in-flight input response before cdpkit yields its named
-                // event. Preserve that blocked state for a following HandleDialog operation.
-                Err(_) => true,
-            }
-        };
+        let (mut observation_blocked, click_dispatched) =
+            if plan.kind == BrowserOperationKind::HandleDialog {
+                dispatch.await?
+            } else {
+                match tokio::time::timeout(INTERACTION_PHASE_WINDOW, dispatch).await {
+                    Ok(result) => result?,
+                    // A modal can block the in-flight input response before cdpkit yields its named
+                    // event. Preserve that blocked state for a following HandleDialog operation,
+                    // and report click dispatch honestly as unknown.
+                    Err(_) => (true, is_click.then_some(DispatchStatus::Unknown)),
+                }
+            };
         let mut completion_degraded = None;
         if !observation_blocked {
             let completion = self.complete_interaction(
@@ -541,7 +589,7 @@ impl PageControl {
             ResolvedTarget::Element { node, .. } => node.expectation_role,
             ResolvedTarget::Coordinate { .. } | ResolvedTarget::TargetWide => None,
         };
-        let record = InteractionRecord::new(
+        let mut record = InteractionRecord::new(
             interaction_id,
             context,
             dispatch_time,
@@ -554,6 +602,9 @@ impl PageControl {
             postcondition,
             execution_context.parent_batch,
         )?;
+        if let Some(dispatched) = click_dispatched {
+            record = record.with_dispatched(dispatched);
+        }
         Ok((
             wrap_interaction_result(
                 plan.kind,
@@ -702,26 +753,48 @@ impl PageControl {
         bound: &BoundTarget,
         request: &BrowserOperationRequest,
         resolved: &ResolvedTarget,
+        click_guards: &ClickGuardStore,
+        interaction_id: InteractionId,
         cancel: &OperationCancellation,
         generation: u64,
-    ) -> Result<()> {
+    ) -> Result<Option<DispatchStatus>> {
         match request {
             BrowserOperationRequest::Click(request) => {
-                super::pointer::click(transport, bound, request, resolved, cancel, generation).await
+                let guard =
+                    request
+                        .guard_key
+                        .as_ref()
+                        .map(|key| super::pointer::ClickGuardContext {
+                            store: click_guards,
+                            key,
+                            session_id: self.session_id,
+                            interaction_id,
+                        });
+                super::pointer::click(
+                    transport, bound, request, resolved, guard, cancel, generation,
+                )
+                .await
+                .map(Some)
             }
             BrowserOperationRequest::Fill(request) => {
-                super::keyboard::fill(transport, bound, request, resolved, cancel, generation).await
+                super::keyboard::fill(transport, bound, request, resolved, cancel, generation)
+                    .await
+                    .map(|()| None)
             }
             BrowserOperationRequest::PressKeys(request) => {
                 super::keyboard::press_keys(transport, bound, request, resolved, cancel, generation)
                     .await
+                    .map(|()| None)
             }
             BrowserOperationRequest::SelectOption(request) => {
                 super::form::select_option(transport, bound, request, resolved, cancel, generation)
                     .await
+                    .map(|()| None)
             }
             BrowserOperationRequest::Hover(request) => {
-                super::pointer::hover(transport, bound, request, resolved, cancel, generation).await
+                super::pointer::hover(transport, bound, request, resolved, cancel, generation)
+                    .await
+                    .map(|()| None)
             }
             BrowserOperationRequest::Drag(request) => {
                 let destination = self
@@ -745,17 +818,22 @@ impl PageControl {
                     generation,
                 )
                 .await
+                .map(|()| None)
             }
             BrowserOperationRequest::Scroll(request) => {
                 super::pointer::scroll(transport, bound, request, resolved, cancel, generation)
                     .await
+                    .map(|()| None)
             }
             BrowserOperationRequest::UploadFiles(request) => {
                 super::upload::upload_files(transport, bound, request, resolved, cancel, generation)
                     .await
+                    .map(|()| None)
             }
             BrowserOperationRequest::HandleDialog(request) => {
-                super::dialog::handle_dialog(transport, bound, request, cancel, generation).await
+                super::dialog::handle_dialog(transport, bound, request, cancel, generation)
+                    .await
+                    .map(|()| None)
             }
             _ => Err(interaction_error(
                 bound.target_id,

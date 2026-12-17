@@ -528,18 +528,20 @@ mod interactions {
             false,
         )
         .unwrap();
-        pointer::click(
+        let dispatched = pointer::click(
             &transport,
             &bound,
             &request,
             &ResolvedTarget::Coordinate {
                 viewport_point: krometrail_core::CssPoint::new(20.0, 30.0).unwrap(),
             },
+            None,
             &cancel,
             0,
         )
         .await
         .unwrap();
+        assert_eq!(dispatched, krometrail_core::DispatchStatus::Yes);
         let calls = transport.calls("Input.dispatchMouseEvent");
         assert_eq!(calls.len(), 3);
         assert_eq!(calls[0]["type"], json!("mouseMoved"));
@@ -575,7 +577,7 @@ mod interactions {
             viewport_point: krometrail_core::CssPoint::new(20.0, 30.0).unwrap(),
         };
         {
-            let dispatch = pointer::click(&transport, &bound, &request, &target, &cancel, 0);
+            let dispatch = pointer::click(&transport, &bound, &request, &target, None, &cancel, 0);
             tokio::pin!(dispatch);
             assert!(
                 futures_util::poll!(dispatch.as_mut()).is_pending(),
@@ -589,6 +591,170 @@ mod interactions {
             .map(|call| call["type"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>();
         assert_eq!(types, ["mouseMoved", "mousePressed", "mouseReleased"]);
+    }
+
+    #[tokio::test]
+    async fn pointer_click_reports_yes_no_unknown_honestly_and_never_retries() {
+        let bound = bound();
+        let cancel = OperationCancellation::default();
+        let request = krometrail_core::ClickRequest::new(
+            PageSelection::Target(target()),
+            InteractionLocator::coordinate(
+                krometrail_core::CssPoint::new(20.0, 30.0).unwrap(),
+                krometrail_core::CoordinateSpace::ViewportCss,
+            )
+            .unwrap(),
+            MouseButton::Left,
+            Modifiers::default(),
+            1,
+            false,
+        )
+        .unwrap();
+        let resolved = ResolvedTarget::Coordinate {
+            viewport_point: krometrail_core::CssPoint::new(20.0, 30.0).unwrap(),
+        };
+
+        // Failure before mousePressed (mouseMoved fails) reports dispatched: No, zero press sent.
+        let pre_fail = RecordingTransport::default();
+        pre_fail.push(
+            "Input.dispatchMouseEvent",
+            Err(TransportError::CommandFailed),
+        );
+        let err = pointer::click(&pre_fail, &bound, &request, &resolved, None, &cancel, 0)
+            .await
+            .unwrap_err();
+        assert_eq!(err.dispatched, Some(krometrail_core::DispatchStatus::No));
+        assert_eq!(pre_fail.calls("Input.dispatchMouseEvent").len(), 1);
+
+        // Lost ack / timeout on mousePressed or mouseReleased reports Unknown without retrying.
+        let lost_ack = RecordingTransport::default();
+        lost_ack.push("Input.dispatchMouseEvent", Ok(json!({}))); // mouseMoved
+        lost_ack.push("Input.dispatchMouseEvent", Ok(json!({}))); // mousePressed
+        lost_ack.push("Input.dispatchMouseEvent", Err(TransportError::Timeout)); // mouseReleased
+        let status = pointer::click(&lost_ack, &bound, &request, &resolved, None, &cancel, 0)
+            .await
+            .unwrap();
+        assert_eq!(status, krometrail_core::DispatchStatus::Unknown);
+        assert_eq!(lost_ack.calls("Input.dispatchMouseEvent").len(), 3);
+
+        // Disconnect mid-gesture reports failed with dispatched: Unknown and never retries.
+        let dropped = RecordingTransport::default();
+        dropped.push("Input.dispatchMouseEvent", Ok(json!({}))); // mouseMoved
+        dropped.push("Input.dispatchMouseEvent", Err(TransportError::Closed)); // mousePressed
+        dropped.push("Input.dispatchMouseEvent", Err(TransportError::Closed)); // mouseReleased
+        let err = pointer::click(&dropped, &bound, &request, &resolved, None, &cancel, 0)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.dispatched,
+            Some(krometrail_core::DispatchStatus::Unknown)
+        );
+        assert_eq!(dropped.calls("Input.dispatchMouseEvent").len(), 3);
+    }
+
+    #[tokio::test]
+    async fn guarded_click_refuses_second_use_across_restarts_and_leaves_unclaimed_on_pre_dispatch_error()
+     {
+        let temp = tempfile::tempdir().unwrap();
+        let guard_root = temp.path().join("click-guards");
+        let bound = bound();
+        let cancel = OperationCancellation::default();
+        let session_id = krometrail_core::SessionId::from_uuid(uuid::Uuid::from_u128(77));
+        let key = krometrail_core::ClickGuardKey::new("meshy-submit-job-42").unwrap();
+        let request = krometrail_core::ClickRequest::new(
+            PageSelection::Target(target()),
+            InteractionLocator::coordinate(
+                krometrail_core::CssPoint::new(12.0, 24.0).unwrap(),
+                krometrail_core::CoordinateSpace::ViewportCss,
+            )
+            .unwrap(),
+            MouseButton::Left,
+            Modifiers::default(),
+            1,
+            false,
+        )
+        .unwrap()
+        .with_guard_key(key.clone());
+        let resolved = ResolvedTarget::Coordinate {
+            viewport_point: krometrail_core::CssPoint::new(12.0, 24.0).unwrap(),
+        };
+
+        // Pre-dispatch failure (mouseMoved fails) must NOT burn the guard key.
+        let store = crate::session::click_guard::ClickGuardStore::new(guard_root.clone());
+        let pre_fail = RecordingTransport::default();
+        pre_fail.push(
+            "Input.dispatchMouseEvent",
+            Err(TransportError::CommandFailed),
+        );
+        let err = pointer::click(
+            &pre_fail,
+            &bound,
+            &request,
+            &resolved,
+            Some(pointer::ClickGuardContext {
+                store: &store,
+                key: &key,
+                session_id,
+                interaction_id: krometrail_core::InteractionId::from_uuid(uuid::Uuid::from_u128(1)),
+            }),
+            &cancel,
+            0,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.dispatched, Some(krometrail_core::DispatchStatus::No));
+        assert!(
+            store
+                .check_available(&key, session_id, Some(bound.target_id))
+                .await
+                .is_ok()
+        );
+
+        // First real dispatch succeeds and durably claims the key.
+        let first = RecordingTransport::default();
+        let status = pointer::click(
+            &first,
+            &bound,
+            &request,
+            &resolved,
+            Some(pointer::ClickGuardContext {
+                store: &store,
+                key: &key,
+                session_id,
+                interaction_id: krometrail_core::InteractionId::from_uuid(uuid::Uuid::from_u128(2)),
+            }),
+            &cancel,
+            0,
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, krometrail_core::DispatchStatus::Yes);
+        assert_eq!(first.calls("Input.dispatchMouseEvent").len(), 3);
+
+        // A fresh store (simulating restart) refuses reuse with ClickGuardReused and dispatched: No.
+        let restarted_store = crate::session::click_guard::ClickGuardStore::new(guard_root);
+        let second = RecordingTransport::default();
+        let err = pointer::click(
+            &second,
+            &bound,
+            &request,
+            &resolved,
+            Some(pointer::ClickGuardContext {
+                store: &restarted_store,
+                key: &key,
+                session_id,
+                interaction_id: krometrail_core::InteractionId::from_uuid(uuid::Uuid::from_u128(3)),
+            }),
+            &cancel,
+            0,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ClickGuardReused);
+        assert_eq!(err.dispatched, Some(krometrail_core::DispatchStatus::No));
+        assert_eq!(err.retry, krometrail_core::RetryAdvice::Never);
+        // Only mouseMoved ran inside pointer::click; mousePressed was NEVER sent.
+        assert_eq!(second.calls("Input.dispatchMouseEvent").len(), 1);
     }
 
     /// Replace-mode clearing is a selection followed by a separate Backspace, so it is not atomic:

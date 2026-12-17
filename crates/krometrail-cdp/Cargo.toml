@@ -18,7 +18,6 @@ cdpkit-transport = [
 cdp-spike = [
 	"dep:futures-util",
 	"dep:schemars",
-	"dep:sha2",
 	"dep:tokio-tungstenite",
 	"tokio/sync",
 	"tokio/time",
@@ -46,7 +45,7 @@ cdpkit = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
 schemars = { workspace = true, optional = true }
 serde_json.workspace = true
-sha2 = { workspace = true, optional = true }
+sha2.workspace = true
 libc.workspace = true
 tokio-tungstenite = { workspace = true, optional = true }
 url.workspace = true

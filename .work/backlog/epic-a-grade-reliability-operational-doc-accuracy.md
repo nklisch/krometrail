@@ -48,3 +48,11 @@ Preserve evidence provenance, explicit gaps and uncertainty, authority revalidat
 ## Related existing work
 
 - `idea-profile-lock-fallback-or-recovery` — related authority/context, not an implicit blocking dependency.
+
+## Additional attach-endpoint clarity evidence (2026-09-09)
+
+During local Orogen mockup verification, Krometrail 1.7.0's MCP `attach_browser` schema described `endpoint` only as a string for a local Chromium endpoint. Supplying the reachable local HTTP debugging origin returned `browser_launch_failed` / `browser launch failed`, with recovery to check browser installation and profile. The same browser attached successfully when given its `webSocketDebuggerUrl` from `/json/version`. Chrome was 151.0.7922.137, launched on an isolated NCU desktop; no browser content or credentials are included here.
+
+Correlation: `01414f95-98f1-49ed-958e-40652381fddf`; bounded diagnostic records showed `mcp.response.failed`, operation failure stage, and `mcp.request.completed` with failed outcome, but no actionable endpoint-format explanation. This does not establish that HTTP origins are supported or that an attachment implementation is defective. It establishes unclear endpoint guidance and misleading launch/profile recovery for this supplied endpoint. Small improvement: name the accepted WebSocket endpoint shape in the tool contract and return an endpoint-specific explanation for unsupported shapes. Workaround was local HTTP discovery followed by the returned browser WebSocket endpoint; original verification continued.
+
+The same attached-browser session then reported `target_failed` / `created browser target could not be attached` from `create_page` for a local mock page (correlation `d60c61bf-34b4-4ff8-aa7c-642699ee8cfb`). A subsequent `list_pages` returned an empty result even though NCU pixels showed the requested page visibly open and rendered. Bounded diagnostic records showed a page discovered near the failure and attached just afterward; this is timing evidence, not proof of a root cause. The requested browser existed and the page rendered, so launch/attachment/observation outcomes should remain distinguishable in recovery guidance. Original task continued using native desktop observation/input and local browser document inspection rather than repeatedly creating tabs. No Krometrail fix is authorized by this report.

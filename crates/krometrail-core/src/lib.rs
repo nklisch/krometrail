@@ -74,9 +74,9 @@ pub use browser::{
     BrowserOperationScopeKind, BrowserOwnership, BrowserProduct, BrowserProductVersion,
     BrowserSessionEvent, BrowserSessionState, BrowserSourceClock, BrowserSourceTimestamp,
     BrowserStatus, BrowserStopOutcome, BrowserVersion, CancelDownloadRequest, CancelDownloadResult,
-    CapabilitySupport, ClickRequest, ClipboardRead, ClipboardWriteResult, ClosePageRequest,
-    CompletionKind, ConsoleArgumentType, ConsoleEvent, ConsoleEventSource, ConsoleLevel,
-    ConsoleMethod, CoordinateSpace, CreatePageRequest, CssPoint, CssRect, CssSize,
+    CapabilitySupport, ClickGuardKey, ClickRequest, ClipboardRead, ClipboardWriteResult,
+    ClosePageRequest, CompletionKind, ConsoleArgumentType, ConsoleEvent, ConsoleEventSource,
+    ConsoleLevel, ConsoleMethod, CoordinateSpace, CreatePageRequest, CssPoint, CssRect, CssSize,
     DEFAULT_MANAGED_PROFILE_NAME, DEFAULT_SEMANTIC_MATCH_LIMIT, DialogAction, DialogClosedEvent,
     DialogOpenedEvent, DocumentReadiness, DownloadDisplayName, DownloadFact, DownloadInventory,
     DownloadPostcondition, DownloadSequence, DownloadState, DragRequest, EffectiveViewport,
@@ -138,9 +138,9 @@ pub use debug_bundle::{
     TemporalDebugBundleRequest, TemporalDebugBundles, TemporalDebugHeader,
 };
 pub use error::{
-    EmptyTextError, ErrorCode, ErrorContext, KrometrailError, NonEmptyText, PersistenceFailure,
-    PersistenceFailureCategory, PersistenceOperation, PersistenceRecoverability, Result,
-    RetryAdvice,
+    DispatchStatus, EmptyTextError, ErrorCode, ErrorContext, KrometrailError, NonEmptyText,
+    PersistenceFailure, PersistenceFailureCategory, PersistenceOperation,
+    PersistenceRecoverability, Result, RetryAdvice,
 };
 pub use ids::{
     ArtifactId, BrowserEventId, DownloadId, FrameId, GapId, IdValue, InteractionId, MarkerId,

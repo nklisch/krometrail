@@ -9,7 +9,7 @@ release_binding: null
 research_refs: []
 research_origin: null
 created: 2026-09-05
-updated: 2026-09-05
+updated: 2026-09-11
 ---
 
 # Diagnose and make page-selection failures recoverable
@@ -59,3 +59,32 @@ The user requested a real example-site exercise after updating Pi Extensions and
 - Both owned sessions were stopped successfully. No account, form submission, clipboard, retained artifact generation, desktop fallback, oversized page, or browser mutation outside these test sessions was used. No screenshot, interaction, or capture qualification passed.
 
 A separate installed-adapter defect is also still present: ordinary gateway listing exposed only `list_pages succeeded`, while the scripting path exposed the canonical empty or populated inventory. The actual installed adapter's source and compiled resolver both still contain the early return for nonempty content. Thus missing model-visible facts remain a delivery problem, but the decoded zero-page status and explicit target-attachment failures demonstrate a separate runtime problem. This does not establish the root cause or timing of attachment failure; preserve that distinction during diagnosis.
+
+## Local offline-gallery attachment, 2026-09-11
+
+A separate bounded use reproduced the zero-page symptom with `server_version:
+1.7.0` and Chrome `151.0.7922.137` on Linux. The task was to check playback of an
+agent-authored, self-contained local HTML gallery on an owned NCU desktop.
+
+- NCU launched a fresh private Chrome profile with an explicit loopback debugging
+  port and the gallery's `file:` URL. NCU observed the correct rendered page.
+- `attach_browser {endpoint:"http://127.0.0.1:9236",every_nth_frame:4}` succeeded,
+  but `list_pages {}` returned `[]`. A later expanded `browser_status` still
+  reported ready, zero pages, null selection and empty capture, without warnings.
+- The independently configured second Krometrail MCP server was explicitly
+  connected and attached to the same owned browser. It also reported version
+  1.7.0, ready and zero pages. Session identifiers were
+  `8f794a16-dc72-4243-b167-c16d9a2f254a` and
+  `f29e9558-aa0a-4113-ac26-c57dc2f97597`; successful responses supplied no diagnostic
+  correlation identifier.
+- A read-only request to that exact browser's `/json/list` returned one `type:
+  page` with the expected gallery title and `file:` URL, plus two browser UI
+  targets. No other profile or personal page was inspected.
+
+This establishes a visible, debugging-enabled page that these attached sessions
+could not address. A URL-qualification limitation, Chrome-version interaction or
+another attachment failure remains a hypothesis, not a diagnosed cause. The
+main task continues with NCU observation/input and a bounded direct Chromium
+playback check; no Krometrail or NCU implementation changes are authorized by this
+report. Local gallery paths, pixels and raw protocol traffic are intentionally
+omitted.

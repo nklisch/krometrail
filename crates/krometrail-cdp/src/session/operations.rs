@@ -57,6 +57,15 @@ pub(crate) async fn execute_operation(
     .await
     .map_err(|error| classify_open_dialog(error, kind, direct_target, shared))?;
     if state_changing && !outer_batch {
+        let click_dispatched = match &result {
+            BrowserOperationResult::Click(click) => Some(
+                click
+                    .record
+                    .dispatched
+                    .unwrap_or(krometrail_core::DispatchStatus::Unknown),
+            ),
+            _ => None,
+        };
         let sink = shared
             .interaction_evidence
             .as_deref()
@@ -67,7 +76,11 @@ pub(crate) async fn execute_operation(
             page_control.clock.as_ref(),
             page_control.ids.as_ref(),
         )
-        .await?;
+        .await
+        .map_err(|error| match click_dispatched {
+            Some(dispatched) => error.with_dispatched(dispatched),
+            None => error,
+        })?;
     }
     Ok(result)
 }
@@ -640,6 +653,7 @@ async fn execute_non_local_operation(
             .execute_interaction_request(
                 transport.as_ref(),
                 shared.browser_events.as_ref(),
+                shared.click_guards.as_ref(),
                 state,
                 request,
                 cancellation,

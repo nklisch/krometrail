@@ -884,8 +884,19 @@ pub(crate) fn visible_error_with_capture(
     } else {
         error
     };
+    let (error, failure_result) = if tool == "click" {
+        let dispatched = error
+            .dispatched
+            .unwrap_or(krometrail_core::DispatchStatus::No);
+        (
+            error.with_dispatched(dispatched),
+            json!({ "dispatched": dispatched }),
+        )
+    } else {
+        (error, json!({}))
+    };
     let summary = failed_summary(tool, &error);
-    let mut projection = Projection::success(json!({}));
+    let mut projection = Projection::success(failure_result);
     projection.interaction = failure_interaction_anchor(tool, &error);
     projection.fail_with(error);
     into_call_tool_result(mapped(tool, projection, summary), capture_statuses)
@@ -1334,6 +1345,15 @@ fn project_operation(
         | BrowserOperationResult::UploadFiles(value)
         | BrowserOperationResult::HandleDialog(value) => {
             let anchor = value.anchor().map_err(|_| ResponseInvariantError)?;
+            let is_click = value.record.action == BrowserOperationKind::Click;
+            let click_dispatched = value.record.dispatched;
+            let click_guarded = value
+                .record
+                .sanitized_parameters
+                .as_json()
+                .get("guarded")
+                .and_then(Value::as_bool)
+                == Some(true);
             let (observation, warnings, image) = project_live_observation(
                 value.observation,
                 ImageRole::PostAction,
@@ -1350,6 +1370,13 @@ fn project_operation(
                 "observation": observation,
                 "postcondition": postcondition,
             });
+            if is_click {
+                result["dispatched"] =
+                    json!(click_dispatched.unwrap_or(krometrail_core::DispatchStatus::Unknown));
+                if click_guarded {
+                    result["guard_key_recorded"] = json!(true);
+                }
+            }
             if let Some(note) = value.record.expectation_note {
                 result["expectation_note"] = json!(note.message());
             }
@@ -6353,5 +6380,70 @@ mod tests {
         )
         .unwrap();
         assert_eq!(serde_json::to_value(request).unwrap()["timeout"], 20);
+    }
+
+    #[test]
+    fn click_responses_always_report_honest_dispatched_state() {
+        let locator = InteractionLocator::coordinate(
+            krometrail_core::CssPoint::new(10.0, 10.0).unwrap(),
+            krometrail_core::CoordinateSpace::ViewportCss,
+        )
+        .unwrap();
+        for (status, expected) in [
+            (krometrail_core::DispatchStatus::Yes, "yes"),
+            (krometrail_core::DispatchStatus::Unknown, "unknown"),
+        ] {
+            let record = InteractionRecord::new(
+                interaction_id(),
+                context(),
+                SessionTime::from_nanos(12),
+                SessionTime::from_nanos(15),
+                BrowserOperationKind::Click,
+                SanitizedParameters::new(json!({"button":"left","guarded":true})).unwrap(),
+                LocatorSummary::from_locator(Some(&locator)),
+                None,
+                InteractionOutcome::Dispatched,
+                krometrail_core::InteractionPostcondition::unobserved(),
+                None,
+            )
+            .unwrap()
+            .with_dispatched(status);
+            let mapped = map_operation_result(
+                "click",
+                BrowserOperationResult::Click(Box::new(InteractionResult {
+                    record,
+                    observation: live_with_snapshot(complex_snapshot()),
+                })),
+            )
+            .unwrap();
+            assert_eq!(mapped.response.result["dispatched"], json!(expected));
+            assert_eq!(mapped.response.result["guard_key_recorded"], json!(true));
+        }
+
+        let refused = visible_error(
+            "click",
+            KrometrailError::from_browser_failure(
+                ErrorCode::ClickGuardReused,
+                NonEmptyText::new("guarded click refused").unwrap(),
+            )
+            .with_dispatched(krometrail_core::DispatchStatus::No),
+        );
+        let structured = refused.structured_content.unwrap();
+        assert_eq!(structured["result"]["dispatched"], json!("no"));
+        assert_eq!(structured["error"]["code"], json!("click_guard_reused"));
+        assert_eq!(structured["error"]["dispatched"], json!("no"));
+        assert_eq!(structured["error"]["retry"], json!("never"));
+
+        let ambiguous = visible_error(
+            "click",
+            KrometrailError::from_browser_failure(
+                ErrorCode::BrowserDisconnected,
+                NonEmptyText::new("transport dropped mid-click").unwrap(),
+            )
+            .with_dispatched(krometrail_core::DispatchStatus::Unknown),
+        );
+        let structured = ambiguous.structured_content.unwrap();
+        assert_eq!(structured["result"]["dispatched"], json!("unknown"));
+        assert_eq!(structured["error"]["dispatched"], json!("unknown"));
     }
 }

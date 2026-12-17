@@ -60,6 +60,7 @@ use crate::{
     },
 };
 
+pub(crate) mod click_guard;
 mod downloads;
 mod evidence;
 mod operations;
@@ -126,6 +127,7 @@ pub struct ProductionBrowserConnector {
     session_catalog: Option<SessionCatalogAssembly>,
     interaction_evidence: Option<Arc<dyn krometrail_core::InteractionEvidenceSink>>,
     managed_download_root: PathBuf,
+    click_guard_root: PathBuf,
 }
 
 #[derive(Clone)]
@@ -171,11 +173,18 @@ impl ProductionBrowserConnector {
             session_catalog: None,
             interaction_evidence: None,
             managed_download_root: std::env::temp_dir().join("krometrail-downloads"),
+            click_guard_root: std::env::temp_dir()
+                .join(format!("krometrail-click-guards-{}", Uuid::new_v4())),
         }
     }
 
     pub fn with_managed_download_root(mut self, root: PathBuf) -> Self {
         self.managed_download_root = root;
+        self
+    }
+
+    pub fn with_click_guard_root(mut self, root: PathBuf) -> Self {
+        self.click_guard_root = root;
         self
     }
 
@@ -313,6 +322,7 @@ impl BrowserConnector for ProductionBrowserConnector {
         let control_clock = Arc::clone(&self.clock);
         let ids = Arc::clone(&self.ids);
         let managed_download_root = self.managed_download_root.clone();
+        let click_guard_root = self.click_guard_root.clone();
         let every_nth_frame = requested_every_nth_frame(&request);
         let focus = requested_focus_policy(&request);
         Box::pin(async move {
@@ -519,6 +529,7 @@ impl BrowserConnector for ProductionBrowserConnector {
                 browser_events: Arc::clone(&browser_events),
                 interaction_evidence,
                 downloads,
+                click_guards: Arc::new(click_guard::ClickGuardStore::new(click_guard_root)),
                 session_catalog,
                 recording_session: recording_session.map(Mutex::new),
                 operation_cancellation: OperationCancellation::default(),
@@ -677,6 +688,7 @@ pub(crate) struct SessionShared {
     browser_events: Arc<SessionDomainAuthority>,
     interaction_evidence: Option<Arc<dyn krometrail_core::InteractionEvidenceSink>>,
     downloads: Option<Arc<downloads::ManagedDownloadControl>>,
+    click_guards: Arc<click_guard::ClickGuardStore>,
     session_catalog: Option<SessionCatalogAssembly>,
     recording_session: Option<Mutex<RecordingSession>>,
     pub(crate) operation_cancellation: OperationCancellation,
@@ -1385,6 +1397,9 @@ mod tests {
             capture: None,
             interaction_evidence: None,
             downloads: None,
+            click_guards: Arc::new(click_guard::ClickGuardStore::new(
+                std::env::temp_dir().join(format!("krometrail-click-guards-{}", Uuid::new_v4())),
+            )),
             session_catalog: None,
             recording_session: None,
             operation_cancellation: OperationCancellation::default(),
@@ -2612,6 +2627,9 @@ mod tests {
             browser_events,
             interaction_evidence: None,
             downloads: None,
+            click_guards: Arc::new(click_guard::ClickGuardStore::new(
+                std::env::temp_dir().join(format!("krometrail-click-guards-{}", Uuid::new_v4())),
+            )),
             session_catalog: None,
             recording_session: None,
             operation_cancellation: OperationCancellation::default(),

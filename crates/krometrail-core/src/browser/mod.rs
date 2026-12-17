@@ -52,11 +52,12 @@ pub use events::{
 };
 pub use interaction::{
     AcceptedLocator, ActionCategory, ActionDefinition, ActionabilityRequirement,
-    BrowserActionRequest, ClickRequest, CompletionKind, DialogAction, DragRequest, FillMode,
-    FillRequest, HandleDialogRequest, HoverRequest, InteractionLocator, InteractionOutcome,
-    InteractionRecord, InteractionResult, KeyChord, KeySegment, LocatorKind, LocatorSummary,
-    Modifier, Modifiers, MouseButton, NamedKey, PressKeysRequest, SanitizedParameters, ScrollDelta,
-    ScrollRequest, SelectOptionRequest, SelectValue, UploadFilesRequest, ValidatedFilePath,
+    BrowserActionRequest, ClickGuardKey, ClickRequest, CompletionKind, DialogAction, DragRequest,
+    FillMode, FillRequest, HandleDialogRequest, HoverRequest, InteractionLocator,
+    InteractionOutcome, InteractionRecord, InteractionResult, KeyChord, KeySegment, LocatorKind,
+    LocatorSummary, Modifier, Modifiers, MouseButton, NamedKey, PressKeysRequest,
+    SanitizedParameters, ScrollDelta, ScrollRequest, SelectOptionRequest, SelectValue,
+    UploadFilesRequest, ValidatedFilePath,
 };
 pub use local_io::{
     CancelDownloadRequest, CancelDownloadResult, ClipboardRead, ClipboardWriteResult,
