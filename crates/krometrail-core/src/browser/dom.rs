@@ -19,6 +19,7 @@ pub const MAX_READ_DOM_TOTAL_NODES: usize = 512;
 pub const MAX_READ_DOM_TEXT_BYTES: usize = 512;
 pub const MAX_READ_DOM_ATTR_BYTES: usize = 256;
 pub const MAX_READ_DOM_FILENAME_BYTES: usize = 128;
+pub const MAX_READ_DOM_POSITIONAL_SELECTOR_BYTES: usize = 512;
 
 /// Closed allowlist of safe element attributes returned by `read_dom`.
 ///
@@ -126,6 +127,7 @@ impl<'de> Deserialize<'de> for ReadDomRequest {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ReadDomElement {
     pub tag: String,
+    pub selector: String,
     pub text: String,
     pub visible: bool,
     pub checked: Option<bool>,

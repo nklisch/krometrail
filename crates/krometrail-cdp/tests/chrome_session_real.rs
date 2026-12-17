@@ -298,3 +298,241 @@ async fn opt_in_ncu_receipt_owns_a_private_profile_until_shutdown() {
         "NCU did not clean up its private Chromium profile"
     );
 }
+
+#[tokio::test]
+async fn opt_in_read_dom_excludes_account_uuid_and_supports_blob_and_click() {
+    if !support::chrome::real_browser_tests_enabled() {
+        eprintln!("skipping real Chrome test; set KROMETRAIL_REAL_CHROME_TESTS=1");
+        return;
+    }
+    let _browser_lock = support::chrome::real_browser_lock().await;
+    let account_uuid = "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb";
+    let task_uuid = "0194b8c2-1234-7abc-8def-0123456789ab";
+    let other_a = "11111111-1111-4111-8111-111111111111";
+    let other_b = "22222222-2222-4222-8222-222222222222";
+    let sole_uuid = "33333333-3333-4333-8333-333333333333";
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let html = format!(
+        "<!doctype html><html><body>\
+        <div class=\"card\" data-testid=\"meshy\">\
+          <img alt=\"Meshy\" src=\"/{account_uuid}/tasks/{task_uuid}/output/preview.png?Signature=TOPSECRET\" />\
+          <button onclick=\"this.textContent='CLICKED'\">Action</button>\
+        </div>\
+        <div class=\"card\" data-testid=\"multi\">\
+          <img alt=\"Multi\" src=\"/{other_a}/{other_b}/thumb.png?sig=x\" />\
+        </div>\
+        <div class=\"card\" data-testid=\"sole\">\
+          <img alt=\"Sole\" src=\"/assets/{sole_uuid}/render.png?sig=y\" />\
+        </div>\
+        <div class=\"card\" data-testid=\"blob-card\">\
+          <img id=\"blobimg\" alt=\"Blob\" />\
+        </div>\
+        <script>\
+          const b = new Blob([new Uint8Array([137,80,78,71])], {{type:'image/png'}});\
+          document.getElementById('blobimg').src = URL.createObjectURL(b);\
+        </script>\
+        </body></html>"
+    );
+    let server = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let html = html.clone();
+            tokio::spawn(async move {
+                let mut buf = [0_u8; 2048];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first = req.lines().next().unwrap_or("");
+                if first.contains(".png") {
+                    let png: &[u8] = &[
+                        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+                        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+                        0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00,
+                        0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+                        0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+                        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+                    ];
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        png.len()
+                    );
+                    let _ = socket.write_all(header.as_bytes()).await;
+                    let _ = socket.write_all(png).await;
+                } else {
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        html.len()
+                    );
+                    let _ = socket.write_all(header.as_bytes()).await;
+                    let _ = socket.write_all(html.as_bytes()).await;
+                }
+            });
+        }
+    });
+
+    let root = support::chrome::temporary_profile_root("read-dom-privacy");
+    let profile_name = krometrail_core::ProfileIdentity::new("agents-test").unwrap();
+    krometrail_cdp::set_reusable_profile_policy(
+        root.path(),
+        &profile_name,
+        "krometrail-cli",
+        krometrail_cdp::ProfilePolicy {
+            protect_session: true,
+        },
+    )
+    .unwrap();
+    struct NoopInteractionSink;
+    impl krometrail_core::InteractionEvidenceSink for NoopInteractionSink {
+        fn append_operation_evidence(
+            &self,
+            _anchor: krometrail_core::InteractionAnchor,
+            _record: Option<krometrail_core::InteractionRecord>,
+            _persisted_at: krometrail_core::ObservedTime,
+            _navigation_id: Option<krometrail_core::NavigationId>,
+        ) -> krometrail_core::PortFuture<'_, krometrail_core::Result<()>> {
+            Box::pin(std::future::ready(Ok(())))
+        }
+    }
+    let connector = ProductionBrowserConnector::new(
+        Arc::new(SystemChromeLauncher::new(LauncherConfig::new(root.path()))),
+        Arc::new(
+            krometrail_cdp::transport::CdpkitTransportFactory::new()
+                .with_command_timeout(Duration::from_secs(3)),
+        ),
+    )
+    .with_interaction_evidence(Arc::new(NoopInteractionSink));
+    let mut request = LaunchBrowser::new(ManagedProfile::Reusable { name: profile_name });
+    request.initial_url = Some(format!("http://127.0.0.1:{port}/"));
+    let session = connector
+        .connect(BrowserConnectRequest::Launch(request))
+        .await
+        .expect("protected reusable profile should launch");
+
+    let target_id = session.status().await.unwrap().pages[0].target.target.id();
+    let eval_err = session
+        .execute(
+            krometrail_core::BrowserOperationRequest::EvaluatePage(
+                krometrail_core::ReadOnlyEvaluationRequest::new(
+                    target_id,
+                    "document.cookie",
+                    false,
+                )
+                .unwrap(),
+            ),
+            krometrail_core::BrowserOperationContext::default(),
+        )
+        .await
+        .expect_err("protected profile must refuse evaluate_page");
+    assert_eq!(eval_err.code, krometrail_core::ErrorCode::EvaluationFailed);
+
+    let krometrail_core::BrowserOperationResult::ReadDom(result) = session
+        .execute(
+            krometrail_core::BrowserOperationRequest::ReadDom(
+                krometrail_core::ReadDomRequest::new(
+                    krometrail_core::PageSelection::Selected,
+                    ".card",
+                    10,
+                    6,
+                )
+                .unwrap(),
+            ),
+            krometrail_core::BrowserOperationContext::default(),
+        )
+        .await
+        .expect("read_dom must succeed on protected profile")
+    else {
+        panic!("expected ReadDom result");
+    };
+
+    let serialized = serde_json::to_string(&*result).unwrap();
+    assert!(
+        !serialized.contains(account_uuid),
+        "account UUID must never appear in read_dom output: {serialized}"
+    );
+    assert!(!serialized.contains("TOPSECRET"));
+    assert!(!serialized.contains(other_a));
+    assert!(!serialized.contains(other_b));
+
+    let meshy = result
+        .elements
+        .iter()
+        .find(|el| el.attributes.get("data-testid").map(String::as_str) == Some("meshy"))
+        .unwrap();
+    let meshy_img = meshy.children.iter().find(|c| c.tag == "img").unwrap();
+    assert_eq!(meshy_img.image_filename.as_deref(), Some("preview.png"));
+    assert_eq!(meshy_img.image_task_id.as_deref(), Some(task_uuid));
+
+    let multi = result
+        .elements
+        .iter()
+        .find(|el| el.attributes.get("data-testid").map(String::as_str) == Some("multi"))
+        .unwrap();
+    assert_eq!(
+        multi.children[0].image_filename.as_deref(),
+        Some("thumb.png")
+    );
+    assert!(multi.children[0].image_task_id.is_none());
+
+    let sole = result
+        .elements
+        .iter()
+        .find(|el| el.attributes.get("data-testid").map(String::as_str) == Some("sole"))
+        .unwrap();
+    assert_eq!(
+        sole.children[0].image_filename.as_deref(),
+        Some("render.png")
+    );
+    assert_eq!(sole.children[0].image_task_id.as_deref(), Some(sole_uuid));
+
+    let blob_card = result
+        .elements
+        .iter()
+        .find(|el| el.attributes.get("data-testid").map(String::as_str) == Some("blob-card"))
+        .unwrap();
+    assert!(blob_card.children[0].image_task_id.is_none());
+    let blob_filename = blob_card.children[0]
+        .image_filename
+        .as_deref()
+        .expect("blob: URL should expose its opaque UUID");
+    assert!(uuid::Uuid::parse_str(blob_filename).is_ok());
+
+    let button = meshy.children.iter().find(|c| c.tag == "button").unwrap();
+    let click_req: krometrail_core::ClickRequest = serde_json::from_value(serde_json::json!({
+        "locator": { "kind": "element", "value": { "kind": "css_selector", "value": button.selector } }
+    }))
+    .unwrap();
+    session
+        .execute(
+            krometrail_core::BrowserOperationRequest::Click(click_req),
+            krometrail_core::BrowserOperationContext::default(),
+        )
+        .await
+        .expect("clicking read_dom positional selector should succeed");
+
+    let krometrail_core::BrowserOperationResult::ReadDom(after) = session
+        .execute(
+            krometrail_core::BrowserOperationRequest::ReadDom(
+                krometrail_core::ReadDomRequest::new(
+                    krometrail_core::PageSelection::Selected,
+                    button.selector.clone(),
+                    1,
+                    0,
+                )
+                .unwrap(),
+            ),
+            krometrail_core::BrowserOperationContext::default(),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected ReadDom result");
+    };
+    assert_eq!(after.elements[0].text, "CLICKED");
+
+    session.stop().await.unwrap();
+    server.abort();
+}

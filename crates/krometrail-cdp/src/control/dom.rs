@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 
 use krometrail_core::{
     BrowserOperationResult, ErrorCode, MAX_READ_DOM_ATTR_BYTES, MAX_READ_DOM_FILENAME_BYTES,
-    MAX_READ_DOM_TEXT_BYTES, MAX_READ_DOM_TOTAL_NODES, ObservationContext,
-    READ_DOM_SAFE_ATTRIBUTES, ReadDomElement, ReadDomRequest, ReadDomResult, Result, SessionTime,
-    TargetId,
+    MAX_READ_DOM_POSITIONAL_SELECTOR_BYTES, MAX_READ_DOM_TEXT_BYTES, MAX_READ_DOM_TOTAL_NODES,
+    ObservationContext, READ_DOM_SAFE_ATTRIBUTES, ReadDomElement, ReadDomRequest, ReadDomResult,
+    Result, SessionTime, TargetId,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -82,6 +82,31 @@ fn build_read_dom_expression(request: &ReadDomRequest) -> String {
                 const collapsed = String(value || '').replace(/\\s+/g, ' ').trim();\
                 return collapsed.length > maxChars ? collapsed.slice(0, maxChars) : collapsed;\
             }};\
+            const positionalSelector = (el) => {{\
+                const parts = [];\
+                let current = el;\
+                while (current && current.nodeType === 1) {{\
+                    const tag = (current.tagName || '').toLowerCase();\
+                    const parent = current.parentElement;\
+                    if (!parent) {{\
+                        parts.push(tag);\
+                        break;\
+                    }}\
+                    let index = 1;\
+                    let sibling = current.previousElementSibling;\
+                    while (sibling) {{\
+                        index += 1;\
+                        sibling = sibling.previousElementSibling;\
+                    }}\
+                    if (tag === 'body' && parent.tagName && parent.tagName.toLowerCase() === 'html') {{\
+                        parts.push('body');\
+                    }} else {{\
+                        parts.push(`${{tag}}:nth-child(${{index}})`);\
+                    }}\
+                    current = parent;\
+                }}\
+                return parts.reverse().join(' > ');\
+            }};\
             const isVisible = (el) => {{\
                 const style = window.getComputedStyle(el);\
                 if (!style || style.display === 'none' || style.visibility === 'hidden') return false;\
@@ -114,16 +139,33 @@ fn build_read_dom_expression(request: &ReadDomRequest) -> String {
                 }} catch (_) {{\
                     return {{ filename: null, taskId: null }};\
                 }}\
+                if (parsed.protocol === 'blob:') {{\
+                    let inner;\
+                    try {{\
+                        inner = new URL(parsed.pathname);\
+                    }} catch (_) {{\
+                        return {{ filename: null, taskId: null }};\
+                    }}\
+                    const segments = inner.pathname.split('/').filter(Boolean);\
+                    const last = segments.length > 0 ? segments[segments.length - 1] : '';\
+                    return {{ filename: uuidRe.test(last) ? last.toLowerCase() : null, taskId: null }};\
+                }}\
                 if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {{\
                     return {{ filename: null, taskId: null }};\
                 }}\
                 const segments = parsed.pathname.split('/').filter(Boolean);\
                 const filename = segments.length > 0 ? segments[segments.length - 1] : null;\
                 let taskId = null;\
-                for (const seg of segments) {{\
-                    if (uuidRe.test(seg)) {{\
-                        taskId = seg.toLowerCase();\
+                for (let i = 0; i + 1 < segments.length; i += 1) {{\
+                    if (segments[i].toLowerCase() === 'tasks' && uuidRe.test(segments[i + 1])) {{\
+                        taskId = segments[i + 1].toLowerCase();\
                         break;\
+                    }}\
+                }}\
+                if (!taskId) {{\
+                    const uuids = segments.filter((seg) => uuidRe.test(seg));\
+                    if (uuids.length === 1) {{\
+                        taskId = uuids[0].toLowerCase();\
                     }}\
                 }}\
                 return {{ filename, taskId }};\
@@ -157,6 +199,7 @@ fn build_read_dom_expression(request: &ReadDomRequest) -> String {
                 }}\
                 return {{\
                     tag,\
+                    selector: positionalSelector(el),\
                     text: clampText(el.innerText || el.textContent || '', maxTextChars),\
                     visible: isVisible(el),\
                     checked: isChecked(el, tag),\
@@ -295,6 +338,11 @@ fn decode_element(
         .and_then(Value::as_str)
         .map(|value| clamp_utf8(value.trim().to_ascii_lowercase().as_str(), 64))
         .unwrap_or_default();
+    let selector = raw
+        .get("selector")
+        .and_then(Value::as_str)
+        .and_then(sanitize_positional_selector)
+        .unwrap_or_default();
     let text = raw
         .get("text")
         .and_then(Value::as_str)
@@ -346,6 +394,7 @@ fn decode_element(
 
     ReadDomElement {
         tag,
+        selector,
         text,
         visible,
         checked,
@@ -372,6 +421,21 @@ fn clamp_utf8(value: &str, max_bytes: usize) -> String {
         end -= 1;
     }
     value[..end].to_owned()
+}
+
+fn sanitize_positional_selector(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_READ_DOM_POSITIONAL_SELECTOR_BYTES {
+        return None;
+    }
+    if !trimmed.bytes().all(|byte| {
+        byte.is_ascii_lowercase()
+            || byte.is_ascii_digit()
+            || matches!(byte, b' ' | b'>' | b':' | b'(' | b')' | b'-' | b'_')
+    }) {
+        return None;
+    }
+    Some(trimmed.to_owned())
 }
 
 fn sanitize_image_filename(value: &str) -> Option<String> {
@@ -403,7 +467,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn decode_read_dom_enforces_attribute_allowlist_and_sanitizes_image_metadata() {
+    fn decode_read_dom_enforces_attribute_allowlist_positional_selector_and_image_metadata() {
         let context = ObservationContext::new(
             krometrail_core::SessionId::from_uuid(Uuid::from_u128(1)),
             TargetId::from_uuid(Uuid::from_u128(2)),
@@ -423,6 +487,7 @@ mod tests {
                         "elements": [
                             {
                                 "tag": "DIV",
+                                "selector": "html > body > div:nth-child(2)",
                                 "text": "  10   credits ",
                                 "visible": true,
                                 "checked": null,
@@ -442,6 +507,7 @@ mod tests {
                                 "children": [
                                     {
                                         "tag": "img",
+                                        "selector": "html > body > div:nth-child(2) > img:nth-child(1)",
                                         "text": "",
                                         "visible": true,
                                         "checked": null,
@@ -458,6 +524,7 @@ mod tests {
                                     },
                                     {
                                         "tag": "img",
+                                        "selector": "div[data-secret='nope']",
                                         "text": "",
                                         "visible": true,
                                         "checked": null,
@@ -483,6 +550,7 @@ mod tests {
         assert!(result.truncated);
         let root = &result.elements[0];
         assert_eq!(root.tag, "div");
+        assert_eq!(root.selector, "html > body > div:nth-child(2)");
         assert_eq!(root.text, "10 credits");
         assert_eq!(
             root.attributes.get("role").map(String::as_str),
@@ -501,6 +569,10 @@ mod tests {
         assert!(!root.attributes.contains_key("value"));
 
         let good_img = &root.children[0];
+        assert_eq!(
+            good_img.selector,
+            "html > body > div:nth-child(2) > img:nth-child(1)"
+        );
         assert_eq!(good_img.complete, Some(true));
         assert_eq!(good_img.natural_width, Some(512));
         assert_eq!(good_img.image_filename.as_deref(), Some("preview.png"));
@@ -511,6 +583,7 @@ mod tests {
         assert!(!good_img.attributes.contains_key("src"));
 
         let rejected_img = &root.children[1];
+        assert!(rejected_img.selector.is_empty());
         assert!(rejected_img.image_filename.is_none());
         assert!(rejected_img.image_task_id.is_none());
     }
