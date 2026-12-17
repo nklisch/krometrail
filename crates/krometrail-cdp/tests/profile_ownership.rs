@@ -27,7 +27,7 @@ fn reusable_profiles_are_exclusive_and_retained() {
     assert_eq!(lease.kind(), ProfileLeaseKind::Reusable);
     assert!(matches!(
         ProfileLease::acquire(&root, &request),
-        Err(ProfileError::InUse)
+        Err(ProfileError::InUse { holder: Some(_) })
     ));
     let profile_path = lease.path().to_owned();
     drop(lease);

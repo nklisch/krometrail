@@ -18,6 +18,19 @@ impl PageControl {
         request: ReadOnlyEvaluationRequest,
         started_at: krometrail_core::SessionTime,
     ) -> Result<BrowserOperationResult> {
+        if self.protect_session {
+            return Err(operation_error(
+                ErrorCode::EvaluationFailed,
+                bound.target_id,
+                "evaluate_page is disabled on this protected profile to prevent reading cookies or storage tokens",
+            )
+            .with_recovery(
+                NonEmptyText::new(
+                    "use snapshot_page, query_page, inspect_page, or take_screenshot instead; the operator can disable protection with krometrail profile protect <name> --off",
+                )
+                .expect("protected evaluation recovery is non-empty"),
+            ));
+        }
         let response = transport
             .send_raw(
                 &CommandScope::Session(bound.transport_session.clone()),

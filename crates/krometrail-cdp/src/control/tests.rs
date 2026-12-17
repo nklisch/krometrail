@@ -1035,4 +1035,44 @@ mod interactions {
         assert_eq!(effective.device_scale_factor.get(), 2.0);
         assert!(!effective.mobile && !effective.touch && effective.override_active);
     }
+
+    #[tokio::test]
+    async fn protected_profile_refuses_evaluate_page_and_js_wait_without_calling_cdp() {
+        let transport = RecordingTransport::default();
+        let control = page_control().with_protect_session(true);
+        let target = bound();
+
+        let eval_err = control
+            .evaluate(
+                &transport,
+                &target,
+                krometrail_core::ReadOnlyEvaluationRequest::new(
+                    target.target_id,
+                    "document.cookie",
+                    false,
+                )
+                .unwrap(),
+                krometrail_core::SessionTime::from_nanos(0),
+            )
+            .await
+            .expect_err("protected profile must refuse evaluate_page");
+        assert_eq!(eval_err.code, ErrorCode::EvaluationFailed);
+        assert!(eval_err.message.as_str().contains("protected profile"));
+
+        let wait_err = control
+            .probe_page(
+                &transport,
+                &target,
+                "Boolean(localStorage.getItem('token'))",
+            )
+            .await
+            .expect_err("protected profile must refuse arbitrary JS wait conditions");
+        assert_eq!(wait_err.code, ErrorCode::EvaluationFailed);
+        assert!(wait_err.message.as_str().contains("protected profile"));
+
+        assert!(
+            transport.calls("Runtime.evaluate").is_empty(),
+            "protected profile must reject before dispatching Runtime.evaluate"
+        );
+    }
 }

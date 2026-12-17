@@ -156,6 +156,14 @@ impl ProfileIdentity {
 pub struct ManagedProfileSummary {
     pub identity: ProfileIdentity,
     pub in_use: bool,
+    /// Privacy-bounded identity of the process currently holding this profile's exclusive lease
+    /// (for example `"claude-code (pid 12345)"`). Omitted when idle or unavailable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub holder: Option<String>,
+    /// True when the profile disables arbitrary page JavaScript evaluation (`evaluate_page` and
+    /// JavaScript wait conditions) so agents cannot read cookies or session storage tokens.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub protected: bool,
 }
 
 impl<'de> Deserialize<'de> for ProfileIdentity {

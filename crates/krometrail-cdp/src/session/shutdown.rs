@@ -172,6 +172,7 @@ pub(super) async fn perform_shutdown(
         failed_phase.get_or_insert(ShutdownFailurePhase::BrowserEventDrainFlush);
     }
 
+    let mut browser_close_sent = false;
     if let Some(connection) = connection.as_mut() {
         connection.abort_pumps();
         let mut sessions = state
@@ -226,7 +227,9 @@ pub(super) async fn perform_shutdown(
                 ),
             )
             .await;
-            if !result.is_ok_and(|result| result.is_ok()) {
+            if result.is_ok_and(|result| result.is_ok()) {
+                browser_close_sent = true;
+            } else {
                 failed = true;
                 failed_phase.get_or_insert(ShutdownFailurePhase::BrowserClose);
             }
@@ -242,7 +245,12 @@ pub(super) async fn perform_shutdown(
         if let Some(mut owned) = owned {
             let remaining = plan.deadline.remaining(ShutdownPhase::ProcessTerminate);
             if !remaining.is_zero() {
-                match tokio::time::timeout_at(deadline, owned.terminate(remaining)).await {
+                match tokio::time::timeout_at(
+                    deadline,
+                    owned.terminate_with_close_pending(remaining, browser_close_sent),
+                )
+                .await
+                {
                     Ok(Ok(_)) => {}
                     Ok(Err(_)) | Err(_) => {
                         failed = true;

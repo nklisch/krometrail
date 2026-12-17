@@ -15,6 +15,7 @@ use super::{
 };
 
 pub const DEFAULT_MANAGED_PROFILE_NAME: &str = "default";
+pub const SHARED_AGENT_PROFILE_NAME: &str = "agents";
 
 impl KrometrailError {
     /// What a caller is told when a failure is reported for an action that may have reached the

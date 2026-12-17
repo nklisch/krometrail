@@ -4,6 +4,7 @@ mod cli;
 mod debug_bundle;
 mod diagnostics;
 mod doctor;
+mod profile;
 mod progressive;
 mod range_handles;
 mod video;
@@ -13,8 +14,8 @@ use std::process::ExitCode;
 use clap::{CommandFactory, Parser};
 use krometrail_core::{KrometrailError, RetryAdvice};
 
-use app::{build_runtime, data_directory};
-use cli::{Cli, Command};
+use app::{build_runtime, data_directory, profile_root};
+use cli::{Cli, Command, ProfileCommand};
 use doctor::Doctor;
 
 const FAILURE_EXIT_CODE: u8 = 1;
@@ -65,12 +66,58 @@ fn main() -> ExitCode {
             let doctor = Doctor::with_system_launcher();
             match executor.block_on(doctor.run()) {
                 Ok(outcome) => {
-                    println!("{}", outcome.success_line());
+                    for line in outcome.report_lines() {
+                        println!("{line}");
+                    }
                     ExitCode::SUCCESS
                 }
                 Err(error) => report_error(&error),
             }
         }
+        Command::Profile { command } => match command {
+            ProfileCommand::Open {
+                name,
+                url,
+                protect_session,
+                allow_evaluate,
+            } => {
+                let root = profile_root();
+                let protect_override = if protect_session {
+                    Some(true)
+                } else if allow_evaluate {
+                    Some(false)
+                } else {
+                    None
+                };
+                match executor.block_on(profile::open_profile(&root, &name, url, protect_override))
+                {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(error) => report_error(&error),
+                }
+            }
+            ProfileCommand::Protect { name, off } => {
+                let root = profile_root();
+                match profile::set_profile_protection(&root, &name, !off) {
+                    Ok(line) => {
+                        println!("{line}");
+                        ExitCode::SUCCESS
+                    }
+                    Err(error) => report_error(&error),
+                }
+            }
+            ProfileCommand::List => {
+                let root = profile_root();
+                match profile::list_profiles(&root) {
+                    Ok(lines) => {
+                        for line in lines {
+                            println!("{line}");
+                        }
+                        ExitCode::SUCCESS
+                    }
+                    Err(error) => report_error(&error),
+                }
+            }
+        },
         Command::Mcp => {
             let diagnostic_context = diagnostics
                 .as_ref()

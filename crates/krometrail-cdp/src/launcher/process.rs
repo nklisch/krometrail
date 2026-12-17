@@ -145,10 +145,21 @@ impl ManagedChromeProcess {
         }
     }
 
-    /// Gracefully asks the isolated process group to exit, then escalates after the bounded grace
-    /// period. A browser leader can exit before helpers do, so direct-child reaping is deliberately
-    /// followed by group cleanup and a positive no-members check.
+    /// Gracefully asks the browser leader to exit so Chromium can flush cookies, storage, and
+    /// profile state through its NetworkService helper before helper processes exit. Escalates to
+    /// the isolated process group only after the leader exits (to reap straggler helpers) or if
+    /// the grace period expires.
     pub async fn terminate(&mut self, grace: Duration) -> Result<ProcessTermination, ProcessError> {
+        self.terminate_with_close_pending(grace, false).await
+    }
+
+    /// Like [`Self::terminate`], optionally giving an already-dispatched CDP `Browser.close`
+    /// command a chance to exit the browser leader cleanly before signaling it.
+    pub async fn terminate_with_close_pending(
+        &mut self,
+        grace: Duration,
+        close_already_requested: bool,
+    ) -> Result<ProcessTermination, ProcessError> {
         if let Some(mut desktop) = self.desktop.take() {
             let destroyed = tokio::task::spawn_blocking(move || desktop.destroy())
                 .await
@@ -167,10 +178,12 @@ impl ManagedChromeProcess {
             });
         }
 
-        let direct_alive = self.child_is_alive()?;
-        if !self.signal_group(false, direct_alive) {
-            self.kill_direct_if_alive();
-        }
+        let mut leader_signaled = false;
+        let term_at = if close_already_requested {
+            tokio::time::Instant::now() + (grace / 2).min(Duration::from_millis(1500))
+        } else {
+            tokio::time::Instant::now()
+        };
 
         let status = loop {
             let result = self
@@ -181,11 +194,20 @@ impl ManagedChromeProcess {
             match result {
                 Ok(Some(status)) => break status,
                 Ok(None) if tokio::time::Instant::now() < deadline => {
+                    if !leader_signaled && tokio::time::Instant::now() >= term_at {
+                        leader_signaled = true;
+                        // Signal only the direct browser leader (not `-pgid`) so Chromium's
+                        // NetworkService stays alive long enough to flush cookies and profile
+                        // databases to disk before shutting down.
+                        if !self.signal_leader(false) {
+                            self.kill_direct_if_alive();
+                        }
+                    }
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
                 Ok(None) => {
-                    // The direct child ignored TERM (or a helper kept the group alive). Force the
-                    // owned target before waiting, then reap the direct child below.
+                    // The direct child ignored graceful shutdown past the grace window. Force
+                    // the entire owned process group before waiting, then reap the direct child.
                     if !self.signal_group(true, true) {
                         self.kill_direct_if_alive();
                     }
@@ -272,6 +294,10 @@ impl ManagedChromeProcess {
         self.process_group.is_some_and(process_group_has_members)
     }
 
+    fn signal_leader(&self, force: bool) -> bool {
+        signal_pid(self.pid, force)
+    }
+
     fn signal_group(&self, force: bool, direct_child_alive: bool) -> bool {
         let Some(pgid) = self.process_group else {
             return false;
@@ -280,15 +306,6 @@ impl ManagedChromeProcess {
             return false;
         }
         signal_process_group(pgid, force)
-    }
-
-    fn child_is_alive(&mut self) -> Result<bool, ProcessError> {
-        self.child
-            .as_mut()
-            .ok_or(ProcessError::TerminationFailed)?
-            .try_wait()
-            .map(|status| status.is_none())
-            .map_err(|_| ProcessError::TerminationFailed)
     }
 
     fn kill_direct_if_alive(&mut self) {
@@ -405,6 +422,20 @@ fn process_group_is_owned(child_pid: u32, pgid: u32, direct_child_alive: bool) -
 
 #[cfg(not(unix))]
 fn process_group_is_owned(_child_pid: u32, _pgid: u32, _direct_child_alive: bool) -> bool {
+    false
+}
+
+#[cfg(unix)]
+fn signal_pid(pid: u32, force: bool) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
+    pid > 0 && unsafe { libc::kill(pid, signal) == 0 }
+}
+
+#[cfg(not(unix))]
+fn signal_pid(_pid: u32, _force: bool) -> bool {
     false
 }
 

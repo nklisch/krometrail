@@ -49,8 +49,9 @@ pub use events::{BrowserEventConfig, BrowserEventStatus};
 pub use launcher::{
     ChromeLauncher, DiscoveryCandidate, DiscoveryInputs, LaunchError, LaunchedChrome,
     LauncherConfig, ManagedChromeProcess, ProcessError, ProcessTermination, ProfileError,
-    ProfileLease, ProfileLeaseKind, SanitizedProcessExit, SystemChromeLauncher,
-    discover_installations, discover_installations_with,
+    ProfileLease, ProfileLeaseKind, ProfileLockHolder, ProfilePolicy, SanitizedProcessExit,
+    SystemChromeLauncher, detect_mcp_holder_owner, discover_installations,
+    discover_installations_with, list_reusable_profiles, set_reusable_profile_policy,
 };
 #[cfg(feature = "cdpkit-transport")]
 pub mod session;

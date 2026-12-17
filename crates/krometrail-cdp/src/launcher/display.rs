@@ -15,10 +15,17 @@ use super::{LaunchError, ManagedChromeProcess, ProfileLease};
 pub(super) fn command(executable: &Path, display: BrowserDisplay) -> Command {
     let mut command = if display == BrowserDisplay::Virtual {
         let mut wrapper = Command::new("gamescope");
-        wrapper
-            .args(["--backend", "headless", "-W", "1440", "-H", "900", "--"])
-            .arg(executable)
-            .arg("--ozone-platform=x11");
+        wrapper.args(["--backend", "headless", "-W", "1440", "-H", "900", "--"]);
+        // gamescope overwrites XDG_CURRENT_DESKTOP=gamescope for its child, which makes Linux
+        // Chrome fall back from the user's OS keyring (v11) to basic storage (v10) and fail to
+        // decrypt cookies created in headed desktop Chrome. Restore the host desktop identifier
+        // inside gamescope so signed-in reusable profiles carry over cleanly.
+        if let Some(desktop) = std::env::var_os("XDG_CURRENT_DESKTOP").filter(|v| !v.is_empty()) {
+            let mut assignment = std::ffi::OsString::from("XDG_CURRENT_DESKTOP=");
+            assignment.push(desktop);
+            wrapper.arg("env").arg(assignment);
+        }
+        wrapper.arg(executable).arg("--ozone-platform=x11");
         wrapper
     } else {
         Command::new(executable)
@@ -315,6 +322,15 @@ mod tests {
                 args.iter().any(|arg| *arg == "--window-size=1440,900"),
                 matches!(mode, BrowserDisplay::HeadlessGpu | BrowserDisplay::Headless)
             );
+            if mode == BrowserDisplay::Virtual
+                && let Some(desktop) =
+                    std::env::var_os("XDG_CURRENT_DESKTOP").filter(|v| !v.is_empty())
+            {
+                let mut expected = std::ffi::OsString::from("XDG_CURRENT_DESKTOP=");
+                expected.push(desktop);
+                assert!(args.iter().any(|arg| *arg == "env"));
+                assert!(args.contains(&expected.as_os_str()));
+            }
         }
     }
 

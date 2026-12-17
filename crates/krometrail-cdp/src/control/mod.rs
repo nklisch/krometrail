@@ -59,6 +59,7 @@ pub(crate) struct PageControl {
     pub(crate) navigation: NavigationConfig,
     pub(crate) snapshots: SnapshotRegistry,
     focus: krometrail_core::BrowserFocusPolicy,
+    protect_session: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -100,11 +101,17 @@ impl PageControl {
             navigation: NavigationConfig::default(),
             snapshots: SnapshotRegistry::default(),
             focus: krometrail_core::BrowserFocusPolicy::default(),
+            protect_session: false,
         }
     }
 
     pub(crate) fn with_focus(mut self, focus: krometrail_core::BrowserFocusPolicy) -> Self {
         self.focus = focus;
+        self
+    }
+
+    pub(crate) fn with_protect_session(mut self, protect_session: bool) -> Self {
+        self.protect_session = protect_session;
         self
     }
 

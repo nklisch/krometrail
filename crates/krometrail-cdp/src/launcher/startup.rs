@@ -5,7 +5,7 @@ use super::{
     discovery::discover_installations,
     display,
     process::ManagedChromeProcess,
-    profile::{ProfileError, ProfileLease, ProfileLeaseKind},
+    profile::{ProfileError, ProfileLease, ProfileLeaseKind, ProfileLockHolder},
 };
 use crate::LocalCdpEndpoint;
 use krometrail_core::{BrowserDisplay, BrowserInstallation, LaunchBrowser};
@@ -39,12 +39,46 @@ impl LauncherConfig {
 impl Default for LauncherConfig {
     fn default() -> Self {
         let root = std::env::var_os("KROMETRAIL_PROFILE_ROOT")
+            .filter(|value| !value.is_empty())
             .map(PathBuf::from)
             .or_else(|| {
-                std::env::var_os("XDG_CACHE_HOME")
-                    .map(|path| PathBuf::from(path).join("krometrail"))
+                std::env::var_os("KROMETRAIL_DATA_DIR")
+                    .filter(|value| !value.is_empty())
+                    .map(|path| PathBuf::from(path).join("browser-profiles"))
             })
-            .unwrap_or_else(|| std::env::temp_dir().join("krometrail"));
+            .or_else(|| {
+                if cfg!(target_os = "macos") {
+                    std::env::var_os("HOME").map(|home| {
+                        PathBuf::from(home)
+                            .join("Library")
+                            .join("Application Support")
+                            .join("krometrail")
+                            .join("browser-profiles")
+                    })
+                } else {
+                    std::env::var_os("XDG_DATA_HOME")
+                        .filter(|value| !value.is_empty())
+                        .map(|path| {
+                            PathBuf::from(path)
+                                .join("krometrail")
+                                .join("browser-profiles")
+                        })
+                        .or_else(|| {
+                            std::env::var_os("HOME").map(|home| {
+                                PathBuf::from(home)
+                                    .join(".local")
+                                    .join("share")
+                                    .join("krometrail")
+                                    .join("browser-profiles")
+                            })
+                        })
+                }
+            })
+            .unwrap_or_else(|| {
+                std::env::temp_dir()
+                    .join("krometrail")
+                    .join("browser-profiles")
+            });
         Self::new(root)
     }
 }
@@ -62,7 +96,7 @@ pub enum LaunchError {
     #[error("virtual display requires Gamescope with a headless backend")]
     VirtualUnavailable,
     #[error("managed profile is already in use")]
-    ProfileInUse,
+    ProfileInUse { holder: Option<ProfileLockHolder> },
     #[error("managed profile is invalid")]
     InvalidProfile,
     #[error("browser endpoint did not become ready")]
@@ -83,7 +117,7 @@ impl LaunchError {
             Self::BrowserNotFound | Self::ExecutableUnavailable => {
                 krometrail_core::ErrorCode::BrowserNotFound
             }
-            Self::ProfileInUse => krometrail_core::ErrorCode::ProfileInUse,
+            Self::ProfileInUse { .. } => krometrail_core::ErrorCode::ProfileInUse,
             Self::InvalidProfile => krometrail_core::ErrorCode::InvalidInput,
             Self::ProcessTerminated => krometrail_core::ErrorCode::BrowserProcessTerminated,
             Self::ShutdownIncomplete => krometrail_core::ErrorCode::ShutdownIncomplete,
@@ -474,7 +508,7 @@ fn initial_browser_url(request: &LaunchBrowser) -> &str {
 
 fn profile_error(error: ProfileError) -> LaunchError {
     match error {
-        ProfileError::InUse => LaunchError::ProfileInUse,
+        ProfileError::InUse { holder } => LaunchError::ProfileInUse { holder },
         ProfileError::InvalidName => LaunchError::InvalidProfile,
         ProfileError::Root | ProfileError::Prepare => LaunchError::SpawnFailed,
     }

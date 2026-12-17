@@ -195,9 +195,7 @@ pub(crate) fn build_runtime(diagnostics: DiagnosticContext) -> Result<Runtime> {
     // semantic subscriptions without changing capture or control composition.
     let mcp_config = McpConfig::default();
     let browser_event_config = browser_event_config(&mcp_config);
-    let profile_root = std::env::var_os("KROMETRAIL_PROFILE_ROOT")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| data_directory.join("browser-profiles"));
+    let profile_root = profile_root();
     let artifact_generation: Arc<dyn ArtifactGeneration> =
         Arc::new(TemporalVisionArtifactService::new(
             Arc::clone(&storage.frames),
@@ -568,6 +566,13 @@ fn invalid_disk_budget() -> KrometrailError {
         NonEmptyText::new("set KROMETRAIL_DISK_BUDGET_BYTES to a positive decimal byte count")
             .expect("static budget recovery is non-empty"),
     )
+}
+
+pub(crate) fn profile_root() -> std::path::PathBuf {
+    std::env::var_os("KROMETRAIL_PROFILE_ROOT")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| data_directory().join("browser-profiles"))
 }
 
 pub(crate) fn data_directory() -> std::path::PathBuf {

@@ -1,6 +1,6 @@
 # Krometrail
 
-Krometrail is a Rust 2024 workspace for local browser control and temporal visual evidence. The binary exposes `--version`, `--help`, browser-discovery `doctor`, and the `mcp` stdio server. Browser transport, controlled capture, durable recording storage, registry-derived control operations, temporal investigation and retention tools, browser-event queries, retained evidence resources, and per-session `every_nth_frame` are implemented; page-state and framework-state capabilities remain future extension points.
+Krometrail is a Rust 2024 workspace for local browser control and temporal visual evidence. The binary exposes `--version`, `--help`, browser-discovery `doctor`, reusable profile management `profile` (`open` and `list`), and the `mcp` stdio server. Browser transport, controlled capture, durable recording storage, registry-derived control operations, temporal investigation and retention tools, browser-event queries, retained evidence resources, and per-session `every_nth_frame` are implemented; page-state and framework-state capabilities remain future extension points.
 
 ## Current Contract Discipline
 

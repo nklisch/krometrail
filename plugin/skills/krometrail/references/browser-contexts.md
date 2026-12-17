@@ -4,10 +4,18 @@ Use the smallest context surface that answers the task, then expand only when na
 page, frame, or resource boundary.
 
 - Call `list_managed_profiles` before launch when prior login or site state may matter. Results are
-  reusable profile identities plus an `in_use` flag; they never expose profile paths or contents.
-  Omitted launch profile selection keeps the ergonomic reusable `default` profile. Choose a named
-  reusable profile only when the task needs its state, a temporary profile for isolation, and attach
-  only when the user explicitly needs an already-running debug-enabled browser.
+  reusable profile identities plus an `in_use` flag, a privacy-bounded `holder` identity when held
+  (for example `claude-code (pid 12345)`), and `protected: true` when session protection disables
+  `evaluate_page` and JS wait conditions; they never expose profile paths or contents.
+  Omitted launch profile selection keeps the ergonomic reusable `default` profile when no
+  `browser_slot` is passed (named `browser_slot` calls default to `temporary` unless `profile` is
+  explicitly provided). Use the shared `agents` reusable profile
+  (`{"profile":{"reusable":{"name":"agents"}}}`) for provider websites that rely on the user's
+  signed-in session across harnesses (or add `"display":"virtual"` if a site behaves differently
+  under `HeadlessChrome`), a temporary profile for isolation, and attach only when the user
+  explicitly needs an already-running debug-enabled browser. If a login has expired, ask the user to
+  run `krometrail profile open agents <url>`, sign in, and close the window; never try to log in or
+  read cookies or credentials.
 - Use `list_page_contexts` to take a page cursor before an action that may open a popup, then call
   `wait_for_page` with that cursor. Supply the opener's Krometrail target ID when unrelated pages
   must not satisfy the wait. These tools do not activate or focus a page.

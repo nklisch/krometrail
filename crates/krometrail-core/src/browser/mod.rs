@@ -34,7 +34,7 @@ pub use control::{
     DEFAULT_MANAGED_PROFILE_NAME, GoBackRequest, GoForwardRequest, InteractionAnchor,
     InteractionTiming, ListPagesRequest, NavigatePageRequest, OpenDialogState, PageChange,
     PageOperationOutcome, PageOperationResult, PageSelection, PageStatus, ReloadPageRequest,
-    SelectPageRequest,
+    SHARED_AGENT_PROFILE_NAME, SelectPageRequest,
 };
 pub use events::{
     BROWSER_EVENT_REGISTRY, BrowserDialogType, BrowserEvent, BrowserEventBatch, BrowserEventClass,

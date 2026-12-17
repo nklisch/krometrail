@@ -101,6 +101,33 @@ after about a day without browser activity.
 
 With a `browser_slot`, `start_browser` uses a temporary profile unless you name one.
 
+### Shared signed-in profile (`agents`)
+
+When a task uses a provider website that needs the user's account (for example Meshy, Tripo, or
+another web-only service), reopen the shared `agents` reusable profile rather than attaching to the
+user's personal browser:
+
+```json
+{"profile":{"reusable":{"name":"agents"}},"initial_url":"https://example.com"}
+```
+
+- Always pass `profile` explicitly if you also pass `browser_slot` (named slots default to a
+  disposable temporary profile).
+- Cookies and storage carry into `headless_gpu`, `headless`, `virtual`, and `desktop`. If a site
+  behaves differently under `HeadlessChrome`, use `display: "virtual"` (real headed Chrome offscreen
+  via Gamescope) with the named profile. Never use `display: "ncu"` with a reusable profile (NCU
+  owns a disposable temporary profile).
+- Protected profiles (enabled by default on `agents`) refuse `evaluate_page` and arbitrary JS wait
+  conditions so no agent can read cookies or storage tokens; use `snapshot_page`, `query_page`,
+  `inspect_page`, `take_screenshot`, and text/semantic/element/navigation waits instead.
+- Only one harness can hold `agents` at a time. If `start_browser` returns `profile_in_use`, check
+  the holder named in the error (or `list_managed_profiles`), wait for it to finish, or report who
+  holds it. Call `stop_browser` promptly when finished so other harnesses can use the profile.
+- If the site redirects to sign-in or the session has expired, **do not attempt to sign in or ask
+  for credentials**. Ask the user to run `krometrail profile open agents <url>` in their terminal,
+  sign in, and close the Chrome window, then retry. Never read, print, or export cookies or
+  credentials.
+
 Never pick `desktop` to work around a failure of another choice. A headless page reports itself
 as headless to sites, has no fine pointer or hover media, and shows no native dialogs; use `ncu`
 when a page behaves differently for those reasons.

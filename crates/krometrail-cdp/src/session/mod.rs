@@ -349,6 +349,9 @@ impl BrowserConnector for ProductionBrowserConnector {
                 .as_ref()
                 .and_then(|chrome| chrome.process.desktop_activity());
             let effective_display = launched.as_ref().map(|chrome| chrome.effective_display);
+            let protect_session = launched
+                .as_ref()
+                .is_some_and(|chrome| chrome.profile.protect_session());
             let (profile, process, profile_lease) = if let Some(launched) = launched.take() {
                 let (_endpoint, profile_lease, process) = launched.into_parts();
                 (
@@ -523,8 +526,9 @@ impl BrowserConnector for ProductionBrowserConnector {
             });
             let task_shared = Arc::clone(&shared);
             let endpoint = Arc::new(endpoint);
-            let page_control =
-                PageControl::new(control_clock, ids, session_id, session_origin).with_focus(focus);
+            let page_control = PageControl::new(control_clock, ids, session_id, session_origin)
+                .with_focus(focus)
+                .with_protect_session(protect_session);
             let task = tokio::spawn(run_supervisor(
                 task_shared,
                 state,
@@ -1008,6 +1012,24 @@ fn launch_error_to_core(error: &LaunchError) -> KrometrailError {
             return stable_error(
                 code,
                 "Virtual display requires Gamescope. Install gamescope or choose headless.",
+            );
+        }
+        LaunchError::ProfileInUse {
+            holder: Some(holder),
+        } => {
+            let label = holder.display_label();
+            return KrometrailError::new(
+                code,
+                NonEmptyText::new(format!(
+                    "managed browser profile is already in use by {label}"
+                ))
+                .expect("profile-in-use message is non-empty"),
+            )
+            .with_recovery(
+                NonEmptyText::new(format!(
+                    "wait for {label} to finish or close its browser session, then retry"
+                ))
+                .expect("profile-in-use recovery is non-empty"),
             );
         }
         _ => {}

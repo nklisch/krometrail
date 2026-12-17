@@ -106,6 +106,7 @@ fn help_is_truthful_and_succeeds() {
     assert!(stdout.contains("Usage: krometrail"));
     assert!(stdout.contains("doctor"));
     assert!(stdout.contains("mcp"));
+    assert!(stdout.contains("profile"));
     assert!(!stdout.to_ascii_lowercase().contains("dap"));
     assert!(!stdout.to_ascii_lowercase().contains("typescript"));
 }
@@ -670,4 +671,172 @@ fn a_second_process_leaves_a_running_instance_store_intact() {
     drop(victim.stdin.take());
     assert!(victim.wait().unwrap().success());
     let _ = std::fs::remove_dir_all(data);
+}
+
+#[test]
+#[cfg(unix)]
+fn doctor_reports_version_and_warns_when_a_newer_local_install_exists() {
+    let scratch = ScratchGuard::new(std::env::temp_dir().join(format!(
+        "krometrail-doctor-stale-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    )));
+    let data = scratch.as_ref().join("data");
+    let newer = data.join("plugin/versions/99.0.0");
+    std::fs::create_dir_all(&newer).unwrap();
+    std::fs::write(newer.join("krometrail"), b"stub").unwrap();
+    let (_fixture, environment) = with_fixture_browser(scratch.as_ref());
+
+    let output = run_doctor(&data, &environment);
+    let stdout = text(&output.stdout);
+    let stderr = text(&output.stderr);
+    assert!(output.status.success(), "stderr: {stderr}");
+    assert!(
+        stdout.contains(&format!(
+            "krometrail version: {}",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("warning: stale installation") && stdout.contains("99.0.0"),
+        "stdout: {stdout}"
+    );
+    assert!(stderr.is_empty(), "stderr: {stderr}");
+}
+
+#[test]
+#[cfg(unix)]
+fn profile_cli_lists_profiles_and_reports_holder_on_contention() {
+    let scratch = ScratchGuard::new(std::env::temp_dir().join(format!(
+        "krometrail-profile-cli-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    )));
+    std::fs::create_dir_all(scratch.as_ref()).unwrap();
+    let data = scratch.as_ref().join("data");
+    let profile_root = data.join("browser-profiles");
+    let (_fixture, environment) = with_fixture_browser(scratch.as_ref());
+
+    let empty = Command::new(env!("CARGO_BIN_EXE_krometrail"))
+        .args(["profile", "list"])
+        .env("KROMETRAIL_DATA_DIR", &data)
+        .output()
+        .expect("profile list should execute");
+    assert!(empty.status.success(), "stderr: {}", text(&empty.stderr));
+    assert!(
+        text(&empty.stdout).contains("no managed profiles found"),
+        "stdout: {}",
+        text(&empty.stdout)
+    );
+
+    let lease = krometrail_cdp::ProfileLease::acquire_with_owner(
+        &profile_root,
+        &krometrail_core::ManagedProfile::Reusable {
+            name: krometrail_core::ProfileIdentity::new("agents").unwrap(),
+        },
+        "claude-code",
+    )
+    .unwrap();
+
+    let listed = Command::new(env!("CARGO_BIN_EXE_krometrail"))
+        .args(["profile", "list"])
+        .env("KROMETRAIL_DATA_DIR", &data)
+        .output()
+        .expect("profile list should execute while locked");
+    assert!(listed.status.success(), "stderr: {}", text(&listed.stderr));
+    let listed_stdout = text(&listed.stdout);
+    assert!(
+        listed_stdout.contains(&format!(
+            "agents (in use by claude-code (pid {}))",
+            std::process::id()
+        )),
+        "stdout: {listed_stdout}"
+    );
+
+    let mut open_cmd = Command::new(env!("CARGO_BIN_EXE_krometrail"));
+    open_cmd
+        .args(["profile", "open", "agents"])
+        .env("KROMETRAIL_DATA_DIR", &data);
+    for (key, value) in &environment {
+        open_cmd.env(key, value);
+    }
+    let blocked = open_cmd.output().expect("profile open should execute");
+    assert!(!blocked.status.success());
+    let blocked_stderr = text(&blocked.stderr);
+    assert!(
+        blocked_stderr.contains("error[profile_in_use]"),
+        "stderr: {blocked_stderr}"
+    );
+    assert!(
+        blocked_stderr.contains(&format!("claude-code (pid {})", std::process::id())),
+        "stderr: {blocked_stderr}"
+    );
+
+    drop(lease);
+
+    let idle = Command::new(env!("CARGO_BIN_EXE_krometrail"))
+        .args(["profile", "list"])
+        .env("KROMETRAIL_DATA_DIR", &data)
+        .output()
+        .expect("profile list should execute after release");
+    assert!(idle.status.success(), "stderr: {}", text(&idle.stderr));
+    assert!(
+        text(&idle.stdout).contains("agents (idle)"),
+        "stdout: {}",
+        text(&idle.stdout)
+    );
+
+    let protect = Command::new(env!("CARGO_BIN_EXE_krometrail"))
+        .args(["profile", "protect", "agents"])
+        .env("KROMETRAIL_DATA_DIR", &data)
+        .output()
+        .expect("profile protect should execute");
+    assert!(
+        protect.status.success(),
+        "stderr: {}",
+        text(&protect.stderr)
+    );
+    let protected_list = Command::new(env!("CARGO_BIN_EXE_krometrail"))
+        .args(["profile", "list"])
+        .env("KROMETRAIL_DATA_DIR", &data)
+        .output()
+        .expect("profile list should execute after protect");
+    assert!(
+        text(&protected_list.stdout).contains("agents (idle, protected)"),
+        "stdout: {}",
+        text(&protected_list.stdout)
+    );
+
+    let unprotect = Command::new(env!("CARGO_BIN_EXE_krometrail"))
+        .args(["profile", "protect", "agents", "--off"])
+        .env("KROMETRAIL_DATA_DIR", &data)
+        .output()
+        .expect("profile protect --off should execute");
+    assert!(
+        unprotect.status.success(),
+        "stderr: {}",
+        text(&unprotect.stderr)
+    );
+    let unprotected_list = Command::new(env!("CARGO_BIN_EXE_krometrail"))
+        .args(["profile", "list"])
+        .env("KROMETRAIL_DATA_DIR", &data)
+        .output()
+        .expect("profile list should execute after protect --off");
+    assert!(
+        text(&unprotected_list.stdout).contains("agents (idle)"),
+        "stdout: {}",
+        text(&unprotected_list.stdout)
+    );
+    assert!(
+        !text(&unprotected_list.stdout).contains("protected"),
+        "stdout: {}",
+        text(&unprotected_list.stdout)
+    );
 }

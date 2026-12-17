@@ -14,7 +14,10 @@ pub use discovery::{
     DiscoveryCandidate, DiscoveryInputs, discover_installations, discover_installations_with,
 };
 pub use process::{ManagedChromeProcess, ProcessError, ProcessTermination, SanitizedProcessExit};
-pub use profile::{ProfileError, ProfileLease, ProfileLeaseKind};
+pub use profile::{
+    ProfileError, ProfileLease, ProfileLeaseKind, ProfileLockHolder, ProfilePolicy,
+    detect_mcp_holder_owner, list_reusable_profiles, set_reusable_profile_policy,
+};
 pub use startup::{
     LaunchError, LaunchedChrome, LauncherConfig, SystemChromeLauncher, attach_endpoint,
 };

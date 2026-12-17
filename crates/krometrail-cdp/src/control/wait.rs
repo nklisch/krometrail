@@ -462,12 +462,25 @@ impl PageControl {
         })
     }
 
-    async fn probe_page(
+    pub(super) async fn probe_page(
         &self,
         transport: &dyn CdpTransport,
         bound: &BoundTarget,
         expression: &str,
     ) -> Result<WaitProbe> {
+        if self.protect_session {
+            return Err(operation_error(
+                ErrorCode::EvaluationFailed,
+                bound.target_id,
+                "JavaScript page wait conditions are disabled on this protected profile to prevent reading cookies or storage tokens",
+            )
+            .with_recovery(
+                krometrail_core::NonEmptyText::new(
+                    "use text, semantic, element, navigation, network_quiet, or elapsed wait conditions instead",
+                )
+                .expect("protected wait recovery is non-empty"),
+            ));
+        }
         let response = transport
             .send_raw(
                 &CommandScope::Session(bound.transport_session.clone()),

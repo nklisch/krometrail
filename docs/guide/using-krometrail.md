@@ -65,6 +65,47 @@ The first runs a headed Chrome inside a private native-computer-use desktop (`di
 
 When several agents work at once, each names its own browser with `browser_slot`, so one agent's tabs and its stop never touch another's.
 
+## Signed-in provider websites (shared agent profile)
+
+When a provider website requires your account (for example Meshy, Tripo, or another web-only studio tool), use the shared `agents` reusable profile instead of attaching to your everyday Chrome. Every Krometrail harness on the machine (Claude Code, Codex, Antigravity) resolves named profiles to the same managed profile directory, so signing in once makes those sessions available to agents in every harness.
+
+### Sign in once
+
+Open the `agents` profile in a visible Chrome window from your terminal:
+
+```bash
+krometrail profile open agents
+# or open directly to a provider URL:
+krometrail profile open agents https://www.meshy.ai
+```
+
+Sign in to the sites you want agents to use, then close the browser window. The command holds the profile's exclusive lease while the window is open, launches Chrome without a remote-debugging port, and releases the profile cleanly when Chrome closes. When creating `agents`, session protection is enabled by default so `evaluate_page` and arbitrary JavaScript wait conditions cannot read cookies or storage tokens from the signed-in profile; toggle it anytime with `krometrail profile protect agents [--off]`. Krometrail never reads, prints, or exports cookies or credentials.
+
+To inspect existing managed profiles and see whether any harness currently holds one:
+
+```bash
+krometrail profile list
+```
+
+### How agents reuse the profile
+
+Ask your agent to use the `agents` profile (or it will select it when working with a signed-in provider website). Under the hood, the agent calls `start_browser` with:
+
+```json
+{"profile":{"reusable":{"name":"agents"}}}
+```
+
+Important details:
+
+- Pass `profile` explicitly whenever `browser_slot` is also used — a named `browser_slot` without an explicit `profile` defaults to a disposable temporary profile whose cookies are deleted on stop.
+- Cookies and storage from `krometrail profile open` carry into `headless_gpu`, `headless`, `virtual`, and `desktop`. If a provider site behaves differently under `HeadlessChrome` (or requires fine pointer/hover media), use `display: "virtual"` (offscreen headed Chrome under Gamescope, preserving the host keyring desktop identity) instead of `display: "ncu"` — NCU always creates a disposable temporary profile.
+- Because `agents` enables session protection by default, `evaluate_page` and JavaScript page wait conditions are refused on it so no agent can lift cookies or storage tokens; use `snapshot_page`, `query_page`, `inspect_page`, `take_screenshot`, and text/semantic/element/navigation waits instead.
+- Only one harness or window can hold `agents` at a time. If another harness or `krometrail profile open` holds it, `start_browser` fails with `profile_in_use` naming the current holder (for example `claude-code (pid 12345)`), and `list_managed_profiles` reports the same holder so the agent can wait or report who holds it. Always call `stop_browser` when finished so other harnesses can reuse the profile.
+
+### When a login expires
+
+If a provider site redirects to a sign-in page or reports an expired session, the agent must stop and ask you to run `krometrail profile open agents <url>`, sign in again, and close the window. Agents never attempt to sign in on your behalf or inspect cookies or credentials.
+
 ## Test responsive and high-DPI layouts
 
 Ask the agent to use `set_viewport` when a reproduction depends on explicit CSS dimensions, device pixel ratio, mobile layout, or touch emulation. The override belongs to one browser target and survives navigation and managed reconnects. Ask it to clear the override when the test is finished; clearing restores the browser's native metrics.
