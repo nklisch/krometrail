@@ -142,7 +142,7 @@ or use `{"focus":"foreground"}` when the user wants automatic tab switching.
 - Interaction: `click`, `fill`, `press_keys`, `select_option`, `hover`, `drag`, `scroll`,
   `upload_files`, `handle_dialog`, `wait`, `batch`
 - Responsive state: `set_viewport` applies ergonomic presets or custom target-scoped metrics, or restores browser defaults
-- Explicit local I/O: `read_clipboard`, `write_clipboard`, `list_downloads`, `wait_for_download`, `cancel_download`
+- Explicit local I/O: `read_clipboard`, `write_clipboard`, `list_downloads`, `wait_for_download`, `save_download`, `cancel_download`
 
 In read-only `evaluate_page` expressions, prefer `querySelector`/`querySelectorAll` for DOM reads:
 some DOM getters such as `document.getElementById` sit outside V8's side-effect-free allowlist, so
@@ -159,11 +159,32 @@ trying to bypass it. Clipboard content belongs only in the explicit request/resu
 into issue reports or diagnostics.
 
 For a download-triggering action, call `list_downloads {}` first and keep its `cursor`, then trigger
-the action and call `wait_for_download` with `after` set to that cursor. This avoids racing a fast
-download. Expand to `list_downloads` again when reconciling timeout or cancellation. Read a completed
-download through its returned `krometrail://local/...` resource URI. These bounded bytes remain local
-and exist only while the managed browser session is active; `stop_browser`, session loss, or MCP
-restart invalidates the link. Attached browser sessions do not expose clipboard or download authority.
+the action and call `wait_for_download` with `after` set to that cursor (`terminal: true`, `timeout` up to
+900000 ms). This avoids racing a fast download. Expand to `list_downloads` again when reconciling timeout or
+cancellation. For small files (up to 64 MiB), you can read a completed download through its returned
+`krometrail://local/...` resource URI while the managed browser session is active. For durable files or large
+downloads (hundreds of MB, up to 4 GiB), call `save_download` with `download_id` and an absolute `output_path`
+(optional `overwrite: true`): Krometrail streams the file to disk in constant memory, returns `size_bytes` and
+`sha256`, and the saved file survives `stop_browser` and MCP exit. Attached browser sessions do not expose
+clipboard or download authority.
+
+`click` never retries itself and always reports `result.dispatched` (`"yes"`, `"no"`, or `"unknown"`), even on
+failure. For irreversible or paid actions, pass a unique `"guard_key"` string: Krometrail records it durably on
+disk before dispatching `mousePressed` and refuses any reuse (`click_guard_reused`, `dispatched: "no"`) across
+replays, crashes, and restarts.
+
+`take_screenshot` accepts optional `output_path` (absolute path, parent directory must exist) and `overwrite`
+(default `false`) to write a JPEG or PNG atomically to disk and return `result.saved_file` (`output_path`,
+`size_bytes`, `sha256`). Pass `response: {"inline_images": false}` when only the file on disk is needed.
+
+`upload_files` accepts `"via_chooser": true` (with optional `"chooser_timeout_ms"`, 1..=30000, default 5000)
+when a button opens a native file chooser and dynamically creates or removes its `<input type="file">`. It
+intercepts the chooser via CDP, works in headless Chrome, attaches the validated local files, and reports
+`chooser_mode` and `attached_file_count`.
+
+`wait` supports condition waits (`element`, `text`, `semantic`, `navigation`, `page`, `network_quiet`) up to
+15 minutes (`timeout` up to `900000` ms) with an optional `poll_interval` (default `500` ms), returning on the
+match instead of requiring caller-side polling.
 
 `browser_status {}` returns capture health, loss, retention pressure, cadence, selection, and page count.
 Use `{"response":{"detail":"expanded"}}` to add page entries or `full` only for the complete acquired status.
