@@ -5,12 +5,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::{DownloadId, NonEmptyText, SessionId, TargetId, error::invalid};
 
-use super::{InteractionAnchor, PageOperationResult, PageSelection, SanitizedUrl};
+use super::{
+    InteractionAnchor, PageOperationResult, PageSelection, SanitizedUrl, ValidatedFilePath,
+};
 
 pub const MAX_CLIPBOARD_TEXT_BYTES: usize = 64 * 1024;
 pub const MAX_MANAGED_DOWNLOADS: usize = 32;
+/// Maximum byte size readable into memory through a `krometrail://local/...` MCP resource.
 pub const MAX_MANAGED_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
-pub const MAX_DOWNLOAD_WAIT_MILLIS: u64 = 120_000;
+/// Maximum byte size allowed on disk for a managed download (streamed via `save_download`).
+pub const MAX_MANAGED_DOWNLOAD_DISK_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+pub const MAX_DOWNLOAD_WAIT_MILLIS: u64 = 900_000;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -167,6 +172,7 @@ pub struct WaitForDownloadRequest {
     #[serde(default)]
     pub terminal: bool,
     #[serde(default = "default_download_wait_millis")]
+    #[schemars(range(min = 1, max = MAX_DOWNLOAD_WAIT_MILLIS))]
     pub timeout: u64,
 }
 const fn default_download_wait_millis() -> u64 {
@@ -176,10 +182,42 @@ impl WaitForDownloadRequest {
     pub fn validate(&self) -> crate::Result<()> {
         if self.timeout == 0 || self.timeout > MAX_DOWNLOAD_WAIT_MILLIS {
             return Err(invalid(
-                "download wait timeout must be between 1 and 120000 milliseconds",
+                "download wait timeout must be between 1 and 900000 milliseconds",
             ));
         }
         Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SaveDownloadRequest {
+    /// Identifier of a completed managed-session download from `list_downloads` or `wait_for_download`.
+    pub download_id: DownloadId,
+    /// Absolute local destination file path. Parent directory must already exist.
+    pub output_path: ValidatedFilePath,
+    /// Replace an existing file at `output_path` when true; refuse to overwrite when false (default).
+    #[serde(default)]
+    pub overwrite: bool,
+}
+
+#[derive(Clone, Eq, PartialEq, Serialize)]
+pub struct SaveDownloadResult {
+    pub download_id: DownloadId,
+    pub output_path: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub suggested_filename: DownloadDisplayName,
+    pub media_type: NonEmptyText,
+}
+
+impl fmt::Debug for SaveDownloadResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SaveDownloadResult")
+            .field("download_id", &self.download_id)
+            .field("size_bytes", &self.size_bytes)
+            .field("sha256", &self.sha256)
+            .finish()
     }
 }
 

@@ -14,11 +14,15 @@ use super::{
 };
 
 pub const MAX_OPERATION_TIMEOUT_MILLIS: u64 = 120_000;
+/// Maximum timeout for explicit condition waits (15 minutes).
+pub const MAX_WAIT_TIMEOUT_MILLIS: u64 = 900_000;
 pub const MIN_OPERATION_TIMEOUT_MILLIS: u64 = 1;
 pub const MIN_WAIT_POLL_INTERVAL_MILLIS: u64 = 10;
 pub const MIN_SEMANTIC_WAIT_POLL_INTERVAL_MILLIS: u64 = 100;
+pub const DEFAULT_WAIT_POLL_INTERVAL_MILLIS: u64 = 500;
 pub const MAX_WAIT_POLL_INTERVAL_MILLIS: u64 = 5_000;
 pub const MAX_OPERATION_TIMEOUT: Duration = Duration::from_millis(MAX_OPERATION_TIMEOUT_MILLIS);
+pub const MAX_WAIT_TIMEOUT: Duration = Duration::from_millis(MAX_WAIT_TIMEOUT_MILLIS);
 pub const MIN_WAIT_POLL_INTERVAL: Duration = Duration::from_millis(MIN_WAIT_POLL_INTERVAL_MILLIS);
 pub const MIN_SEMANTIC_WAIT_POLL_INTERVAL: Duration =
     Duration::from_millis(MIN_SEMANTIC_WAIT_POLL_INTERVAL_MILLIS);
@@ -278,10 +282,15 @@ struct WaitRequestWire {
     #[serde(default)]
     target: PageSelection,
     condition: WaitCondition,
-    #[schemars(range(min = MIN_OPERATION_TIMEOUT_MILLIS, max = MAX_OPERATION_TIMEOUT_MILLIS))]
+    #[schemars(range(min = MIN_OPERATION_TIMEOUT_MILLIS, max = MAX_WAIT_TIMEOUT_MILLIS))]
     timeout: u64,
+    #[serde(default = "default_wait_poll_interval_millis")]
     #[schemars(range(min = MIN_WAIT_POLL_INTERVAL_MILLIS, max = MAX_WAIT_POLL_INTERVAL_MILLIS))]
     poll_interval: u64,
+}
+
+const fn default_wait_poll_interval_millis() -> u64 {
+    DEFAULT_WAIT_POLL_INTERVAL_MILLIS
 }
 
 impl WaitRequest {
@@ -292,7 +301,7 @@ impl WaitRequest {
         poll_interval: Duration,
     ) -> Result<Self> {
         condition.validate()?;
-        validate_operation_timeout(timeout)?;
+        validate_wait_timeout(timeout)?;
         validate_millisecond_duration(poll_interval, "wait poll interval")?;
         if !(MIN_WAIT_POLL_INTERVAL..=MAX_WAIT_POLL_INTERVAL).contains(&poll_interval) {
             return Err(invalid(
@@ -300,8 +309,15 @@ impl WaitRequest {
             ));
         }
         match condition {
-            WaitCondition::Elapsed { duration } if duration > timeout => {
-                return Err(invalid("elapsed duration must not exceed wait timeout"));
+            WaitCondition::Elapsed { duration } => {
+                if duration > MAX_OPERATION_TIMEOUT || timeout > MAX_OPERATION_TIMEOUT {
+                    return Err(invalid(
+                        "elapsed wait duration and timeout must not exceed 120 seconds",
+                    ));
+                }
+                if duration > timeout {
+                    return Err(invalid("elapsed duration must not exceed wait timeout"));
+                }
             }
             WaitCondition::NetworkQuiet { quiet_for } if quiet_for > timeout => {
                 return Err(invalid(
@@ -476,6 +492,17 @@ pub(crate) fn validate_operation_timeout(timeout: Duration) -> Result<()> {
     Ok(())
 }
 
+fn validate_wait_timeout(timeout: Duration) -> Result<()> {
+    validate_millisecond_duration(timeout, "wait timeout")?;
+    if duration_millis(timeout)? < MIN_OPERATION_TIMEOUT_MILLIS {
+        return Err(invalid("wait timeout must be at least 1 millisecond"));
+    }
+    if timeout > MAX_WAIT_TIMEOUT {
+        return Err(invalid("wait timeout must not exceed 900 seconds"));
+    }
+    Ok(())
+}
+
 fn validate_locator(locator: &ElementLocator) -> Result<()> {
     if let ElementLocator::CssSelector(selector) = locator {
         validate_text(selector, MAX_WAIT_SELECTOR_BYTES, "CSS selector")?;
@@ -634,13 +661,53 @@ mod tests {
         assert!(
             WaitRequest::new(
                 PageSelection::Selected,
-                WaitCondition::Page {
-                    expression: NonEmptyText::new("x").unwrap()
+                WaitCondition::Elapsed {
+                    duration: Duration::from_secs(121),
                 },
                 Duration::from_secs(121),
                 Duration::from_millis(10),
             )
             .is_err()
+        );
+        // Condition waits accept up to 15 minutes (900 seconds) and reject 901 seconds.
+        assert!(
+            WaitRequest::new(
+                PageSelection::Selected,
+                WaitCondition::Page {
+                    expression: NonEmptyText::new("x").unwrap()
+                },
+                Duration::from_secs(900),
+                Duration::from_millis(500),
+            )
+            .is_ok()
+        );
+        assert!(
+            WaitRequest::new(
+                PageSelection::Selected,
+                WaitCondition::Page {
+                    expression: NonEmptyText::new("x").unwrap()
+                },
+                Duration::from_secs(901),
+                Duration::from_millis(10),
+            )
+            .is_err()
+        );
+        // Omitting poll_interval defaults to 500 ms for long condition waits.
+        let long_selector_wait: WaitRequest = serde_json::from_value(serde_json::json!({
+            "condition": {
+                "condition": "element",
+                "value": {
+                    "locator": {"kind": "css_selector", "value": ".download-ready"},
+                    "state": "visible"
+                }
+            },
+            "timeout": 900_000
+        }))
+        .unwrap();
+        assert_eq!(long_selector_wait.timeout, Duration::from_secs(900));
+        assert_eq!(
+            long_selector_wait.poll_interval,
+            Duration::from_millis(DEFAULT_WAIT_POLL_INTERVAL_MILLIS)
         );
         assert!(
             WaitRequest::new(

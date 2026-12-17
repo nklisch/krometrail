@@ -280,6 +280,7 @@ impl PageControl {
             | BrowserOperationRequest::WaitForPage(_)
             | BrowserOperationRequest::ListDownloads(_)
             | BrowserOperationRequest::WaitForDownload(_)
+            | BrowserOperationRequest::SaveDownload(_)
             | BrowserOperationRequest::CancelDownload(_)
             | BrowserOperationRequest::CreatePage(_)
             | BrowserOperationRequest::SelectPage(_)

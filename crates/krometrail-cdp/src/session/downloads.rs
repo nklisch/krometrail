@@ -9,8 +9,9 @@ use std::{
 use krometrail_core::{
     BrowserSessionEvent, CancellationSignal, DownloadDisplayName, DownloadId, DownloadInventory,
     DownloadSequence, DownloadState, ErrorCode, ErrorContext, IdSource, KrometrailError,
-    MAX_MANAGED_DOWNLOAD_BYTES, MAX_MANAGED_DOWNLOADS, ManagedDownload, ManagedDownloadRead,
-    NonEmptyText, ReadManagedDownloadRequest, Result, RetryAdvice, SanitizedUrl, SessionId,
+    MAX_MANAGED_DOWNLOAD_BYTES, MAX_MANAGED_DOWNLOAD_DISK_BYTES, MAX_MANAGED_DOWNLOADS,
+    ManagedDownload, ManagedDownloadRead, NonEmptyText, ReadManagedDownloadRequest, Result,
+    RetryAdvice, SanitizedUrl, SaveDownloadRequest, SaveDownloadResult, SessionId,
     WaitForDownloadRequest,
 };
 use serde_json::{Value, json};
@@ -136,6 +137,13 @@ impl ManagedDownloadControl {
         id: DownloadId,
     ) -> Result<DownloadState> {
         self.activated()?.cancel(transport, id).await
+    }
+
+    pub(crate) async fn save_to_path(
+        &self,
+        request: SaveDownloadRequest,
+    ) -> Result<SaveDownloadResult> {
+        self.activated()?.save_to_path(request).await
     }
 
     pub(crate) async fn read(
@@ -465,6 +473,83 @@ impl ManagedDownloadAuthority {
         Ok(DownloadState::Cancelled)
     }
 
+    pub(crate) async fn save_to_path(
+        &self,
+        request: SaveDownloadRequest,
+    ) -> Result<SaveDownloadResult> {
+        let (guid, expected_size, suggested_filename, media_type) = {
+            let state = self.state.lock().expect("download state lock");
+            let (guid, entry) = state
+                .by_guid
+                .iter()
+                .find(|(_, entry)| entry.public.id == request.download_id)
+                .ok_or_else(|| {
+                    download_error(
+                        ErrorCode::NotFound,
+                        self.session_id,
+                        "managed download was not found",
+                        "list active-session downloads and use one returned download_id",
+                    )
+                })?;
+            if entry.public.state != DownloadState::Completed {
+                return Err(download_error(
+                    ErrorCode::InvalidLifecycleTransition,
+                    self.session_id,
+                    "managed download has not completed yet",
+                    "call wait_for_download with terminal: true and retry save_download after completion",
+                ));
+            }
+            let verified_size = entry.verified_size.ok_or_else(|| {
+                download_error(
+                    ErrorCode::NotFound,
+                    self.session_id,
+                    "completed download file metadata is unavailable",
+                    "list downloads and retry with a completed download",
+                )
+            })?;
+            (
+                guid.clone(),
+                verified_size,
+                entry.public.suggested_filename.clone(),
+                entry.media_type.clone(),
+            )
+        };
+        let root = self.root.clone();
+        let session_id = self.session_id;
+        let output_path = request.output_path;
+        let overwrite = request.overwrite;
+        let published = tokio::task::spawn_blocking(move || {
+            let prepared =
+                crate::local_file::prepare_output_path(&output_path, overwrite, session_id, None)?;
+            let source_path = verified_file(&root, &guid, expected_size)?;
+            crate::local_file::stream_copy_and_hash(
+                &source_path,
+                expected_size,
+                &prepared,
+                session_id,
+                None,
+            )
+        })
+        .await
+        .map_err(|_| {
+            download_error(
+                ErrorCode::PersistenceFailed,
+                self.session_id,
+                "download export task failed",
+                "retry save_download",
+            )
+        })??;
+
+        Ok(SaveDownloadResult {
+            download_id: request.download_id,
+            output_path: published.output_path,
+            size_bytes: published.size_bytes,
+            sha256: published.sha256,
+            suggested_filename,
+            media_type,
+        })
+    }
+
     pub(crate) async fn read(
         &self,
         request: ReadManagedDownloadRequest,
@@ -660,8 +745,8 @@ impl ManagedDownloadAuthority {
             .get("totalBytes")
             .and_then(Value::as_u64)
             .filter(|value| *value > 0);
-        if received > MAX_MANAGED_DOWNLOAD_BYTES
-            || total.is_some_and(|value| value > MAX_MANAGED_DOWNLOAD_BYTES)
+        if received > MAX_MANAGED_DOWNLOAD_DISK_BYTES
+            || total.is_some_and(|value| value > MAX_MANAGED_DOWNLOAD_DISK_BYTES)
         {
             let _ = transport
                 .send_raw(
@@ -709,10 +794,12 @@ impl ManagedDownloadAuthority {
             entry.public.state = DownloadState::Completed;
             entry.public.received_bytes = size;
             entry.public.total_bytes = total;
-            entry.public.resource_uri = Some(format!(
-                "krometrail://local/{}/downloads/{}",
-                self.session_id, entry.public.id
-            ));
+            entry.public.resource_uri = (size <= MAX_MANAGED_DOWNLOAD_BYTES).then(|| {
+                format!(
+                    "krometrail://local/{}/downloads/{}",
+                    self.session_id, entry.public.id
+                )
+            });
             entry.verified_size = Some(size);
             Some(entry.public.clone())
         } else {
@@ -1104,7 +1191,7 @@ fn verified_file(root: &Path, guid: &str, expected: u64) -> Result<PathBuf> {
     let metadata = std::fs::symlink_metadata(&path).map_err(|_| resource_not_found_for_path())?;
     if !metadata.file_type().is_file()
         || metadata.len() != expected
-        || metadata.len() > MAX_MANAGED_DOWNLOAD_BYTES
+        || metadata.len() > MAX_MANAGED_DOWNLOAD_DISK_BYTES
     {
         return Err(resource_not_found_for_path());
     }
@@ -1226,6 +1313,8 @@ fn extension_media_type(filename: &str) -> Option<&'static str> {
         "webp" => Some("image/webp"),
         "pdf" => Some("application/pdf"),
         "zip" => Some("application/zip"),
+        "glb" => Some("model/gltf-binary"),
+        "gltf" => Some("model/gltf+json"),
         // Keep downloaded HTML inert when an MCP host renders a local resource.
         "html" | "htm" => Some("text/plain"),
         _ => None,
@@ -1750,7 +1839,7 @@ mod tests {
         let transport = Transport {
             calls: Mutex::new(Vec::new()),
         };
-        authority.progress(1, &transport, &json!({"guid":"large-guid","state":"inProgress","receivedBytes":MAX_MANAGED_DOWNLOAD_BYTES + 1})).await;
+        authority.progress(1, &transport, &json!({"guid":"large-guid","state":"inProgress","receivedBytes":MAX_MANAGED_DOWNLOAD_DISK_BYTES + 1})).await;
         let item = authority.list().downloads.into_iter().next().unwrap();
         assert_eq!(item.state, DownloadState::Rejected);
         assert!(item.resource_uri.is_none());
@@ -1929,5 +2018,134 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn save_to_path_streams_file_returns_size_and_sha256_and_survives_shutdown() {
+        use sha2::Digest as _;
+
+        let temp = tempfile::tempdir().unwrap();
+        let managed = temp.path().join("managed");
+        let export_dir = temp.path().join("exports");
+        std::fs::create_dir(&export_dir).unwrap();
+        let authority = authority(&managed);
+        let transport = Transport {
+            calls: Mutex::new(Vec::new()),
+        };
+
+        // Multi-chunk payload (> 64 KiB buffer) so streaming loops across multiple reads.
+        let payload: Vec<u8> = (0..(200 * 1024_usize)).map(|i| (i % 251) as u8).collect();
+        let expected_sha = crate::local_file::sha256_hex(sha2::Sha256::digest(&payload));
+
+        authority
+            .begin(
+                1,
+                &transport,
+                &json!({"guid":"glb-guid","url":"https://example.test/hero.glb","suggestedFilename":"hero.glb"}),
+            )
+            .await;
+        let download_id = authority.list().downloads[0].id;
+
+        // Saving while still in progress must fail with InvalidLifecycleTransition.
+        let output_path = export_dir.join("hero.glb");
+        let in_progress_err = authority
+            .save_to_path(SaveDownloadRequest {
+                download_id,
+                output_path: krometrail_core::ValidatedFilePath::new(output_path.to_str().unwrap())
+                    .unwrap(),
+                overwrite: false,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(in_progress_err.code, ErrorCode::InvalidLifecycleTransition);
+
+        std::fs::write(authority.root.join("glb-guid"), &payload).unwrap();
+        authority
+            .progress(
+                1,
+                &transport,
+                &json!({"guid":"glb-guid","state":"completed","receivedBytes":payload.len(),"totalBytes":payload.len()}),
+            )
+            .await;
+
+        let saved = authority
+            .save_to_path(SaveDownloadRequest {
+                download_id,
+                output_path: krometrail_core::ValidatedFilePath::new(output_path.to_str().unwrap())
+                    .unwrap(),
+                overwrite: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(saved.download_id, download_id);
+        assert_eq!(saved.output_path, output_path.to_str().unwrap());
+        assert_eq!(saved.size_bytes, payload.len() as u64);
+        assert_eq!(saved.sha256, expected_sha);
+        assert_eq!(saved.media_type.as_str(), "model/gltf-binary");
+
+        // Second save without overwrite refuses to clobber.
+        let exists_err = authority
+            .save_to_path(SaveDownloadRequest {
+                download_id,
+                output_path: krometrail_core::ValidatedFilePath::new(output_path.to_str().unwrap())
+                    .unwrap(),
+                overwrite: false,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(exists_err.code, ErrorCode::InvalidInput);
+
+        // With overwrite: true it replaces cleanly.
+        let overwritten = authority
+            .save_to_path(SaveDownloadRequest {
+                download_id,
+                output_path: krometrail_core::ValidatedFilePath::new(output_path.to_str().unwrap())
+                    .unwrap(),
+                overwrite: true,
+            })
+            .await
+            .unwrap();
+        assert_eq!(overwritten.sha256, expected_sha);
+
+        // Shut down the session (deletes the session download directory); saved file survives intact.
+        authority.shutdown(None).await.unwrap();
+        assert!(!authority.root.exists());
+        let surviving = std::fs::read(&output_path).unwrap();
+        assert_eq!(surviving, payload);
+    }
+
+    #[tokio::test]
+    async fn download_above_resource_limit_is_not_rejected_and_omits_in_memory_resource_uri() {
+        let temp = tempfile::tempdir().unwrap();
+        let authority = authority(temp.path());
+        let transport = Transport {
+            calls: Mutex::new(Vec::new()),
+        };
+        authority
+            .begin(
+                1,
+                &transport,
+                &json!({"guid":"huge-glb","url":"https://example.test/huge.glb","suggestedFilename":"huge.glb"}),
+            )
+            .await;
+        // 200 MiB > 64 MiB resource limit, but well below 4 GiB disk limit.
+        let huge_bytes = 200 * 1024 * 1024_u64;
+        authority
+            .progress(
+                1,
+                &transport,
+                &json!({"guid":"huge-glb","state":"inProgress","receivedBytes":huge_bytes,"totalBytes":huge_bytes}),
+            )
+            .await;
+        let item = authority.list().downloads.into_iter().next().unwrap();
+        assert_eq!(item.state, DownloadState::InProgress);
+        assert!(transport.calls.lock().unwrap().is_empty());
+
+        // Completing a >64 MiB download publishes Completed with resource_uri: None.
+        authority.complete("huge-glb", huge_bytes, Some(huge_bytes));
+        let completed = authority.list().downloads.into_iter().next().unwrap();
+        assert_eq!(completed.state, DownloadState::Completed);
+        assert!(completed.resource_uri.is_none());
+        assert_eq!(completed.received_bytes, huge_bytes);
     }
 }

@@ -70,8 +70,9 @@ pub use local_io::{
     CancelDownloadRequest, CancelDownloadResult, ClipboardRead, ClipboardWriteResult,
     DownloadDisplayName, DownloadInventory, DownloadSequence, DownloadState, ListDownloadsRequest,
     MAX_CLIPBOARD_TEXT_BYTES, MAX_DOWNLOAD_WAIT_MILLIS, MAX_MANAGED_DOWNLOAD_BYTES,
-    MAX_MANAGED_DOWNLOADS, ManagedDownload, ManagedDownloadRead, ReadClipboardRequest,
-    ReadManagedDownloadRequest, WaitForDownloadRequest, WriteClipboardRequest,
+    MAX_MANAGED_DOWNLOAD_DISK_BYTES, MAX_MANAGED_DOWNLOADS, ManagedDownload, ManagedDownloadRead,
+    ReadClipboardRequest, ReadManagedDownloadRequest, SaveDownloadRequest, SaveDownloadResult,
+    WaitForDownloadRequest, WriteClipboardRequest,
 };
 pub use observation::{
     AccessibleProperty, AccessibleValue, CoordinateSpace, CssPoint, CssRect, CssSize,
@@ -119,7 +120,8 @@ pub use viewport::{
 };
 pub(crate) use wait::validate_operation_timeout;
 pub use wait::{
-    ElementState, MAX_OPERATION_TIMEOUT, MAX_WAIT_POLL_INTERVAL, MIN_OPERATION_TIMEOUT_MILLIS,
+    DEFAULT_WAIT_POLL_INTERVAL_MILLIS, ElementState, MAX_OPERATION_TIMEOUT, MAX_WAIT_POLL_INTERVAL,
+    MAX_WAIT_TIMEOUT, MAX_WAIT_TIMEOUT_MILLIS, MIN_OPERATION_TIMEOUT_MILLIS,
     MIN_SEMANTIC_WAIT_POLL_INTERVAL, MIN_SEMANTIC_WAIT_POLL_INTERVAL_MILLIS,
     MIN_WAIT_POLL_INTERVAL, UrlMatch, WaitCondition, WaitOutcome, WaitPresence, WaitProbe,
     WaitRequest, WaitResult, WaitTextMatch,

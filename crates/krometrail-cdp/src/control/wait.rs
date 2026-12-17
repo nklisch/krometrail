@@ -70,6 +70,18 @@ impl PageControl {
         // Navigation remains a bounded poll. Page lifecycle events are owned by
         // the session authority; a wait never creates a competing transport
         // subscription merely as a wake-up optimization.
+        let transient_stale_retryable = matches!(
+            &request.condition,
+            WaitCondition::Semantic { .. }
+                | WaitCondition::Element {
+                    locator: ElementLocator::CssSelector(_),
+                    ..
+                }
+                | WaitCondition::Text {
+                    locator: None | Some(ElementLocator::CssSelector(_)),
+                    ..
+                }
+        );
         let mut last_probe = None;
         let mut last_probe_at = started_at;
         loop {
@@ -92,8 +104,7 @@ impl PageControl {
             .await
             {
                 Err(error)
-                    if matches!(&request.condition, WaitCondition::Semantic { .. })
-                        && error.code == ErrorCode::StaleReference =>
+                    if transient_stale_retryable && error.code == ErrorCode::StaleReference =>
                 {
                     None
                 }
@@ -840,5 +851,27 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(error.code, ErrorCode::Cancelled);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fifteen_minute_wait_deadline_honors_full_900s_budget() {
+        let cancellation = OperationCancellation::default();
+        let target_id = krometrail_core::TargetId::from_uuid(uuid::Uuid::from_u128(2));
+        let started = tokio::time::Instant::now();
+        let deadline = started + krometrail_core::MAX_WAIT_TIMEOUT;
+        let outcome = controlled(
+            &cancellation,
+            0,
+            target_id,
+            deadline,
+            std::future::pending::<Result<()>>(),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(outcome, Controlled::TimedOut));
+        assert_eq!(
+            tokio::time::Instant::now().saturating_duration_since(started),
+            Duration::from_secs(900)
+        );
     }
 }
