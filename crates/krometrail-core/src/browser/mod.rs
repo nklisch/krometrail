@@ -52,10 +52,11 @@ pub use events::{
 };
 pub use interaction::{
     AcceptedLocator, ActionCategory, ActionDefinition, ActionabilityRequirement,
-    BrowserActionRequest, ClickGuardKey, ClickRequest, CompletionKind, DialogAction, DragRequest,
-    FillMode, FillRequest, HandleDialogRequest, HoverRequest, InteractionLocator,
-    InteractionOutcome, InteractionRecord, InteractionResult, KeyChord, KeySegment, LocatorKind,
-    LocatorSummary, Modifier, Modifiers, MouseButton, NamedKey, PressKeysRequest,
+    BrowserActionRequest, ClickGuardKey, ClickRequest, CompletionKind,
+    DEFAULT_FILE_CHOOSER_TIMEOUT_MILLIS, DialogAction, DragRequest, FileChooserMode, FillMode,
+    FillRequest, HandleDialogRequest, HoverRequest, InteractionLocator, InteractionOutcome,
+    InteractionRecord, InteractionResult, KeyChord, KeySegment, LocatorKind, LocatorSummary,
+    MAX_FILE_CHOOSER_TIMEOUT_MILLIS, Modifier, Modifiers, MouseButton, NamedKey, PressKeysRequest,
     SanitizedParameters, ScrollDelta, ScrollRequest, SelectOptionRequest, SelectValue,
     UploadFilesRequest, ValidatedFilePath,
 };

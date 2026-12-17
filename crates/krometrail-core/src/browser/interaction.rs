@@ -25,6 +25,15 @@ const MAX_PATH_COMPONENTS: usize = 32;
 const MAX_KEY_CHORDS: usize = 32;
 const MAX_CLICK_COUNT: u8 = 3;
 const MAX_CLICK_GUARD_KEY_BYTES: usize = 256;
+pub const DEFAULT_FILE_CHOOSER_TIMEOUT_MILLIS: u64 = 5_000;
+pub const MAX_FILE_CHOOSER_TIMEOUT_MILLIS: u64 = 30_000;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FileChooserMode {
+    SelectSingle,
+    SelectMultiple,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -782,6 +791,10 @@ pub struct UploadFilesRequest {
     pub target: PageSelection,
     pub locator: InteractionLocator,
     pub files: Vec<ValidatedFilePath>,
+    #[serde(default)]
+    pub via_chooser: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chooser_timeout_ms: Option<u64>,
 }
 #[derive(Deserialize, schemars::JsonSchema)]
 struct UploadFilesRequestWire {
@@ -790,6 +803,16 @@ struct UploadFilesRequestWire {
     #[schemars(with = "ElementOnlyInteractionLocator")]
     locator: InteractionLocator,
     files: Vec<ValidatedFilePath>,
+    /// When true, enable CDP file-chooser interception, click `locator`, await Chrome's
+    /// `Page.fileChooserOpened` event (works headless even when the site creates and removes the
+    /// `<input type="file">` dynamically), and attach `files` to the intercepted chooser.
+    #[serde(default)]
+    via_chooser: bool,
+    /// Optional timeout in milliseconds while waiting for `Page.fileChooserOpened` (1..=30000,
+    /// default 5000). Valid only when `via_chooser` is true.
+    #[serde(default)]
+    #[schemars(range(min = 1, max = MAX_FILE_CHOOSER_TIMEOUT_MILLIS))]
+    chooser_timeout_ms: Option<u64>,
 }
 impl UploadFilesRequest {
     pub fn new(
@@ -805,14 +828,39 @@ impl UploadFilesRequest {
             target,
             locator,
             files,
+            via_chooser: false,
+            chooser_timeout_ms: None,
         })
+    }
+
+    pub fn with_via_chooser(mut self, chooser_timeout_ms: Option<u64>) -> Result<Self> {
+        if let Some(timeout) = chooser_timeout_ms
+            && (timeout == 0 || timeout > MAX_FILE_CHOOSER_TIMEOUT_MILLIS)
+        {
+            return Err(invalid(
+                "chooser_timeout_ms must be between 1 and 30000 milliseconds",
+            ));
+        }
+        self.via_chooser = true;
+        self.chooser_timeout_ms = chooser_timeout_ms;
+        Ok(self)
     }
 }
 delegate_json_schema!(UploadFilesRequest => UploadFilesRequestWire);
 request_wire!(
     UploadFilesRequest,
     UploadFilesRequestWire,
-    |w: UploadFilesRequestWire| Self::new(w.target, w.locator, w.files)
+    |w: UploadFilesRequestWire| {
+        if !w.via_chooser && w.chooser_timeout_ms.is_some() {
+            return Err(invalid("chooser_timeout_ms requires via_chooser: true"));
+        }
+        let request = Self::new(w.target, w.locator, w.files)?;
+        if w.via_chooser {
+            request.with_via_chooser(w.chooser_timeout_ms)
+        } else {
+            Ok(request)
+        }
+    }
 );
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -929,6 +977,8 @@ pub struct InteractionRecord {
     pub outcome: InteractionOutcome,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatched: Option<DispatchStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chooser_mode: Option<FileChooserMode>,
     pub postcondition: InteractionPostcondition,
     pub expectation_note: Option<ExpectationNote>,
     pub parent_batch: Option<InteractionId>,
@@ -946,6 +996,8 @@ struct InteractionRecordWire {
     outcome: InteractionOutcome,
     #[serde(default)]
     dispatched: Option<DispatchStatus>,
+    #[serde(default)]
+    chooser_mode: Option<FileChooserMode>,
     postcondition: InteractionPostcondition,
     expectation_note: Option<ExpectationNote>,
     parent_batch: Option<InteractionId>,
@@ -994,6 +1046,7 @@ impl InteractionRecord {
             target_role,
             outcome,
             dispatched: None,
+            chooser_mode: None,
             postcondition,
             expectation_note: None,
             parent_batch,
@@ -1004,6 +1057,11 @@ impl InteractionRecord {
 
     pub fn with_dispatched(mut self, dispatched: DispatchStatus) -> Self {
         self.dispatched = Some(dispatched);
+        self
+    }
+
+    pub fn with_chooser_mode(mut self, mode: FileChooserMode) -> Self {
+        self.chooser_mode = Some(mode);
         self
     }
 
@@ -1064,6 +1122,7 @@ request_wire!(
             w.parent_batch,
         )?;
         record.dispatched = w.dispatched;
+        record.chooser_mode = w.chooser_mode;
         if record.expectation_note != serialized_note {
             return Err(invalid(
                 "interaction expectation note does not match its action, role, or postcondition facts",
@@ -1184,7 +1243,7 @@ impl BrowserActionRequest for UploadFilesRequest {
     }
     fn sanitize(&self) -> SanitizedParameters {
         safe_parameters(
-            json!({"files":self.files.iter().map(ValidatedFilePath::basename).collect::<Vec<_>>(),"count":self.files.len(),"locator":locator_json(self.locator())}),
+            json!({"files":self.files.iter().map(ValidatedFilePath::basename).collect::<Vec<_>>(),"count":self.files.len(),"via_chooser":self.via_chooser,"locator":locator_json(self.locator())}),
         )
     }
 }
@@ -1453,6 +1512,61 @@ mod tests {
             !serde_json::to_string(sanitized.as_json())
                 .unwrap()
                 .contains("meshy-secret-task-99")
+        );
+    }
+
+    #[test]
+    fn upload_via_chooser_validates_timeout_and_sanitizes_basenames() {
+        let locator = InteractionLocator::Element(ElementLocator::Reference(reference()));
+        let file = ValidatedFilePath::new("/private/secret/ref.png").unwrap();
+
+        // chooser_timeout_ms without via_chooser is rejected at wire boundary.
+        assert!(
+            serde_json::from_value::<UploadFilesRequest>(json!({
+                "locator": {"kind": "element", "value": {"kind": "reference", "value": reference()}},
+                "files": ["/private/secret/ref.png"],
+                "chooser_timeout_ms": 2000
+            }))
+            .is_err()
+        );
+        // chooser_timeout_ms out of bounds is rejected.
+        assert!(
+            UploadFilesRequest::new(
+                PageSelection::Target(target()),
+                locator.clone(),
+                vec![file.clone()]
+            )
+            .unwrap()
+            .with_via_chooser(Some(0))
+            .is_err()
+        );
+        assert!(
+            UploadFilesRequest::new(
+                PageSelection::Target(target()),
+                locator.clone(),
+                vec![file.clone()]
+            )
+            .unwrap()
+            .with_via_chooser(Some(MAX_FILE_CHOOSER_TIMEOUT_MILLIS + 1))
+            .is_err()
+        );
+
+        let valid: UploadFilesRequest = serde_json::from_value(json!({
+            "locator": {"kind": "element", "value": {"kind": "reference", "value": reference()}},
+            "files": ["/private/secret/ref.png"],
+            "via_chooser": true,
+            "chooser_timeout_ms": 7500
+        }))
+        .unwrap();
+        assert!(valid.via_chooser);
+        assert_eq!(valid.chooser_timeout_ms, Some(7500));
+        let sanitized = valid.sanitize();
+        assert_eq!(sanitized.as_json()["via_chooser"], json!(true));
+        assert_eq!(sanitized.as_json()["count"], json!(1));
+        assert!(
+            !serde_json::to_string(sanitized.as_json())
+                .unwrap()
+                .contains("secret")
         );
     }
 }
