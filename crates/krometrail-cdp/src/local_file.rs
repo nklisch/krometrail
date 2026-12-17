@@ -225,7 +225,6 @@ pub(crate) fn stream_copy_and_hash(
 }
 
 /// Writes an in-memory byte slice atomically to `prepared` and returns its size and SHA-256.
-#[allow(dead_code)]
 pub(crate) fn write_bytes_and_hash(
     bytes: &[u8],
     prepared: &PreparedOutputPath,

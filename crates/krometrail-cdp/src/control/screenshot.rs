@@ -5,7 +5,8 @@ use krometrail_core::{
     BrowserOperationResult, CoordinateSpace, CssPoint, CssRect, CssSize, DeviceScaleFactor,
     ElementLocator, EncodedScreenshot, ErrorCode, InspectPageRequest, KrometrailError,
     LiveObservation, LiveObservationRequest, NonEmptyText, ObservationContext, ObservationPart,
-    Result, ScreenshotMetadata, ScreenshotRequest, ScreenshotTarget, SnapshotPageRequest,
+    Result, SavedFileReceipt, ScreenshotMetadata, ScreenshotRequest, ScreenshotTarget,
+    SnapshotPageRequest,
 };
 use serde_json::{Map, Value, json};
 
@@ -46,6 +47,33 @@ impl PageControl {
         request: ScreenshotRequest,
         started_at: krometrail_core::SessionTime,
     ) -> Result<EncodedScreenshot> {
+        // Validate the destination path before invoking Chrome so missing directories or
+        // disallowed overwrites fail fast without spending a capture round trip.
+        let prepared_output = match request.output_path.clone() {
+            Some(output_path) => {
+                let overwrite = request.overwrite;
+                let session_id = self.session_id;
+                let target_id = bound.target_id;
+                let prepared = tokio::task::spawn_blocking(move || {
+                    crate::local_file::prepare_output_path(
+                        &output_path,
+                        overwrite,
+                        session_id,
+                        Some(target_id),
+                    )
+                })
+                .await
+                .map_err(|_| {
+                    operation_error(
+                        ErrorCode::PersistenceFailed,
+                        bound.target_id,
+                        "screenshot output-path validation task failed",
+                    )
+                })??;
+                Some(prepared)
+            }
+            None => None,
+        };
         let scope = CommandScope::Session(bound.transport_session.clone());
         let layout = transport
             .send_raw(&scope, "Page.getLayoutMetrics", json!({}))
@@ -258,16 +286,46 @@ impl PageControl {
             completed_at,
         )?;
         let resolved_document_rect = clip.unwrap_or(viewport);
-        let screenshot = EncodedScreenshot::new(
-            ScreenshotMetadata::new(
-                context,
-                requested_target,
-                resolved_document_rect,
-                image,
-                device_scale_factor,
-            )?,
-            bytes,
+        let saved_file = match prepared_output {
+            Some(prepared) => {
+                let bytes_to_save = bytes.clone();
+                let session_id = self.session_id;
+                let target_id = bound.target_id;
+                let published = tokio::task::spawn_blocking(move || {
+                    crate::local_file::write_bytes_and_hash(
+                        &bytes_to_save,
+                        &prepared,
+                        session_id,
+                        Some(target_id),
+                    )
+                })
+                .await
+                .map_err(|_| {
+                    operation_error(
+                        ErrorCode::PersistenceFailed,
+                        bound.target_id,
+                        "screenshot file write task failed",
+                    )
+                })??;
+                Some(SavedFileReceipt {
+                    output_path: published.output_path,
+                    size_bytes: published.size_bytes,
+                    sha256: published.sha256,
+                })
+            }
+            None => None,
+        };
+        let mut metadata = ScreenshotMetadata::new(
+            context,
+            requested_target,
+            resolved_document_rect,
+            image,
+            device_scale_factor,
         )?;
+        if let Some(saved_file) = saved_file {
+            metadata = metadata.with_saved_file(saved_file);
+        }
+        let screenshot = EncodedScreenshot::new(metadata, bytes)?;
         if image.height() > TALL_SCREENSHOT_GUIDANCE_HEIGHT {
             return Ok(
                 screenshot.with_warning(tall_screenshot_guidance(bound.target_id, image.height()))
@@ -448,6 +506,8 @@ mod tests {
 
     struct ScreenshotTransport {
         height: u32,
+        jpeg_bytes: Option<Vec<u8>>,
+        capture_calls: std::sync::atomic::AtomicUsize,
     }
 
     impl CdpTransport for ScreenshotTransport {
@@ -465,7 +525,13 @@ mod tests {
                 }),
                 "Runtime.evaluate" => json!({"result": {"value": 1.0}}),
                 "Page.captureScreenshot" => {
-                    json!({"data": STANDARD.encode(png_header(800, self.height))})
+                    self.capture_calls
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let payload = self
+                        .jpeg_bytes
+                        .clone()
+                        .unwrap_or_else(|| png_header(800, self.height));
+                    json!({"data": STANDARD.encode(payload)})
                 }
                 _ => json!({}),
             };
@@ -525,7 +591,11 @@ mod tests {
     async fn capture_height(height: u32) -> EncodedScreenshot {
         control()
             .capture_screenshot(
-                &ScreenshotTransport { height },
+                &ScreenshotTransport {
+                    height,
+                    jpeg_bytes: None,
+                    capture_calls: std::sync::atomic::AtomicUsize::new(0),
+                },
                 &bound(),
                 ScreenshotRequest::new(
                     krometrail_core::TargetId::from_uuid(uuid::Uuid::from_u128(1)),
@@ -538,6 +608,143 @@ mod tests {
             )
             .await
             .unwrap()
+    }
+
+    fn minimal_jpeg(width: u16, height: u16) -> Vec<u8> {
+        let mut bytes = vec![0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08];
+        bytes.extend_from_slice(&height.to_be_bytes());
+        bytes.extend_from_slice(&width.to_be_bytes());
+        bytes.extend_from_slice(&[0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01]);
+        bytes.extend_from_slice(&[0xFF, 0xD9]);
+        bytes
+    }
+
+    #[tokio::test]
+    async fn jpeg_screenshot_saves_atomically_to_caller_path_with_sha256_and_overwrite_guard() {
+        use sha2::Digest as _;
+
+        let temp = tempfile::tempdir().unwrap();
+        let output_path = temp.path().join("review.jpg");
+        let jpeg = minimal_jpeg(800, 600);
+        let expected_sha = crate::local_file::sha256_hex(sha2::Sha256::digest(&jpeg));
+        let transport = ScreenshotTransport {
+            height: 600,
+            jpeg_bytes: Some(jpeg.clone()),
+            capture_calls: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let target_id = krometrail_core::TargetId::from_uuid(uuid::Uuid::from_u128(1));
+        let validated =
+            krometrail_core::ValidatedFilePath::new(output_path.to_str().unwrap()).unwrap();
+
+        let screenshot = control()
+            .capture_screenshot(
+                &transport,
+                &bound(),
+                ScreenshotRequest::new(
+                    target_id,
+                    ScreenshotTarget::Viewport,
+                    krometrail_core::ImageFormat::Jpeg,
+                    Some(88),
+                )
+                .unwrap()
+                .with_output_path(validated.clone(), false),
+                krometrail_core::SessionTime::ZERO,
+            )
+            .await
+            .unwrap();
+        let receipt = screenshot.metadata().saved_file.as_ref().unwrap();
+        assert_eq!(receipt.output_path, output_path.to_str().unwrap());
+        assert_eq!(receipt.size_bytes, jpeg.len() as u64);
+        assert_eq!(receipt.sha256, expected_sha);
+        assert_eq!(std::fs::read(&output_path).unwrap(), jpeg);
+        assert_eq!(
+            transport
+                .capture_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+
+        // Second save without overwrite fails BEFORE calling Page.captureScreenshot.
+        let err = control()
+            .capture_screenshot(
+                &transport,
+                &bound(),
+                ScreenshotRequest::new(
+                    target_id,
+                    ScreenshotTarget::Viewport,
+                    krometrail_core::ImageFormat::Jpeg,
+                    Some(88),
+                )
+                .unwrap()
+                .with_output_path(validated.clone(), false),
+                krometrail_core::SessionTime::ZERO,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidInput);
+        assert_eq!(
+            transport
+                .capture_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+
+        // Missing parent directory also fails BEFORE calling Page.captureScreenshot.
+        let missing = temp.path().join("no-such-dir").join("shot.jpg");
+        let missing_err = control()
+            .capture_screenshot(
+                &transport,
+                &bound(),
+                ScreenshotRequest::new(
+                    target_id,
+                    ScreenshotTarget::Viewport,
+                    krometrail_core::ImageFormat::Jpeg,
+                    Some(88),
+                )
+                .unwrap()
+                .with_output_path(
+                    krometrail_core::ValidatedFilePath::new(missing.to_str().unwrap()).unwrap(),
+                    false,
+                ),
+                krometrail_core::SessionTime::ZERO,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(missing_err.code, ErrorCode::NotFound);
+        assert_eq!(
+            transport
+                .capture_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+
+        // Overwrite: true replaces the file cleanly.
+        let overwritten = control()
+            .capture_screenshot(
+                &transport,
+                &bound(),
+                ScreenshotRequest::new(
+                    target_id,
+                    ScreenshotTarget::Viewport,
+                    krometrail_core::ImageFormat::Jpeg,
+                    Some(88),
+                )
+                .unwrap()
+                .with_output_path(validated, true),
+                krometrail_core::SessionTime::ZERO,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            overwritten.metadata().saved_file.as_ref().unwrap().sha256,
+            expected_sha
+        );
+        assert_eq!(
+            transport
+                .capture_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            2
+        );
     }
 
     #[tokio::test]

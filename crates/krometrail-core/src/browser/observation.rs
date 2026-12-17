@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    fmt,
     num::{NonZeroU32, NonZeroU64},
     sync::Arc,
 };
@@ -1146,12 +1147,33 @@ pub enum ScreenshotTarget {
     },
 }
 
+/// Metadata for a durable local file written by a tool operation (e.g. `take_screenshot`).
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SavedFileReceipt {
+    pub output_path: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+}
+
+impl fmt::Debug for SavedFileReceipt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SavedFileReceipt")
+            .field("size_bytes", &self.size_bytes)
+            .field("sha256", &self.sha256)
+            .finish()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ScreenshotRequest {
     pub page: PageSelection,
     pub target: ScreenshotTarget,
     pub format: ImageFormat,
     pub jpeg_quality: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_path: Option<super::ValidatedFilePath>,
+    #[serde(default)]
+    pub overwrite: bool,
 }
 #[derive(Deserialize, schemars::JsonSchema)]
 struct ScreenshotRequestWire {
@@ -1160,6 +1182,13 @@ struct ScreenshotRequestWire {
     target: ScreenshotTarget,
     format: ImageFormat,
     jpeg_quality: Option<u8>,
+    /// Optional absolute local file path where the encoded screenshot bytes are saved atomically.
+    /// Parent directory must already exist.
+    #[serde(default)]
+    output_path: Option<super::ValidatedFilePath>,
+    /// Replace an existing file at `output_path` when true; refuse to overwrite when false (default).
+    #[serde(default)]
+    overwrite: bool,
 }
 impl ScreenshotRequest {
     pub fn new(
@@ -1196,7 +1225,19 @@ impl ScreenshotRequest {
             target,
             format,
             jpeg_quality,
+            output_path: None,
+            overwrite: false,
         })
+    }
+
+    pub fn with_output_path(
+        mut self,
+        output_path: super::ValidatedFilePath,
+        overwrite: bool,
+    ) -> Self {
+        self.output_path = Some(output_path);
+        self.overwrite = overwrite;
+        self
     }
 }
 delegate_json_schema!(ScreenshotRequest => ScreenshotRequestWire);
@@ -1204,7 +1245,13 @@ delegate_json_schema!(ScreenshotRequest => ScreenshotRequestWire);
 impl<'de> Deserialize<'de> for ScreenshotRequest {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
         deserialize_validated(d, |w: ScreenshotRequestWire| {
-            Self::for_selection(w.page, w.target, w.format, w.jpeg_quality)
+            if w.overwrite && w.output_path.is_none() {
+                return Err(invalid("overwrite requires output_path"));
+            }
+            let mut request = Self::for_selection(w.page, w.target, w.format, w.jpeg_quality)?;
+            request.output_path = w.output_path;
+            request.overwrite = w.overwrite;
+            Ok(request)
         })
     }
 }
@@ -1216,6 +1263,8 @@ pub struct ScreenshotMetadata {
     pub resolved_document_rect: CssRect,
     pub image: PixelDimensions,
     pub device_scale_factor: DeviceScaleFactor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_file: Option<SavedFileReceipt>,
 }
 #[derive(Deserialize)]
 struct ScreenshotMetadataWire {
@@ -1224,6 +1273,8 @@ struct ScreenshotMetadataWire {
     resolved_document_rect: CssRect,
     image: PixelDimensions,
     device_scale_factor: DeviceScaleFactor,
+    #[serde(default)]
+    saved_file: Option<SavedFileReceipt>,
 }
 impl ScreenshotMetadata {
     pub fn new(
@@ -1239,19 +1290,27 @@ impl ScreenshotMetadata {
             resolved_document_rect,
             image,
             device_scale_factor,
+            saved_file: None,
         })
+    }
+
+    pub fn with_saved_file(mut self, saved_file: SavedFileReceipt) -> Self {
+        self.saved_file = Some(saved_file);
+        self
     }
 }
 impl<'de> Deserialize<'de> for ScreenshotMetadata {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
         deserialize_validated(d, |w: ScreenshotMetadataWire| {
-            Self::new(
+            let mut metadata = Self::new(
                 w.context,
                 w.requested_target,
                 w.resolved_document_rect,
                 w.image,
                 w.device_scale_factor,
-            )
+            )?;
+            metadata.saved_file = w.saved_file;
+            Ok(metadata)
         })
     }
 }
@@ -1894,5 +1953,34 @@ mod tests {
         )
         .unwrap();
         assert!(EncodedScreenshot::new(metadata, Vec::<u8>::new()).is_err());
+
+        // Screenshot output_path and overwrite validation.
+        assert!(
+            serde_json::from_value::<ScreenshotRequest>(serde_json::json!({
+                "target": {"kind": "viewport"},
+                "format": "jpeg",
+                "overwrite": true
+            }))
+            .is_err()
+        );
+        let saved_req: ScreenshotRequest = serde_json::from_value(serde_json::json!({
+            "target": {"kind": "viewport"},
+            "format": "jpeg",
+            "jpeg_quality": 90,
+            "output_path": "/tmp/review.jpg"
+        }))
+        .unwrap();
+        assert_eq!(
+            saved_req.output_path.as_ref().map(|p| p.as_str()),
+            Some("/tmp/review.jpg")
+        );
+        assert!(!saved_req.overwrite);
+
+        let receipt = SavedFileReceipt {
+            output_path: "/private/secret/review.jpg".into(),
+            size_bytes: 1234,
+            sha256: "a".repeat(64),
+        };
+        assert!(!format!("{receipt:?}").contains("secret"));
     }
 }
