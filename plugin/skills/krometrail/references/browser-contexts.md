@@ -12,7 +12,7 @@ page, frame, or resource boundary.
   `browser_slot` is passed (named `browser_slot` calls default to `temporary` unless `profile` is
   explicitly provided). Use the shared `agents` reusable profile
   (`{"profile":{"reusable":{"name":"agents"}}}`) for provider websites that rely on the user's
-  signed-in session across harnesses (or add `"display":"virtual"` if a site behaves differently
+  signed-in session across harnesses (or add `"display":"virtual_cpu"` if a site behaves differently
   under `HeadlessChrome`), a temporary profile for isolation, and attach only when the user
   explicitly needs an already-running debug-enabled browser. If a login has expired, ask the user to
   run `krometrail profile open agents <url>`, sign in, and close the window; never try to log in or

@@ -9,6 +9,9 @@ mod display;
 mod process;
 mod profile;
 mod startup;
+mod vulkan;
+mod x11;
+pub use vulkan::virtual_display_report;
 
 pub use discovery::{
     DiscoveryCandidate, DiscoveryInputs, discover_installations, discover_installations_with,

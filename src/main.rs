@@ -66,7 +66,9 @@ fn main() -> ExitCode {
             let doctor = Doctor::with_system_launcher();
             match executor.block_on(doctor.run()) {
                 Ok(outcome) => {
-                    for line in outcome.report_lines() {
+                    for line in outcome.report_lines().into_iter().chain(
+                        executor.block_on(krometrail_cdp::launcher::virtual_display_report()),
+                    ) {
                         println!("{line}");
                     }
                     ExitCode::SUCCESS

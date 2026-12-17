@@ -95,6 +95,20 @@ pub enum LaunchError {
     NcuUnavailable,
     #[error("virtual display requires Gamescope with a headless backend")]
     VirtualUnavailable,
+    #[error("virtual_cpu requires Xvfb with a private X11 display")]
+    XvfbUnavailable,
+    #[error(
+        "gamescope has no eligible Vulkan device. Use virtual_cpu or explicitly select a device with KROMETRAIL_VK_DEVICE"
+    )]
+    NoDevice,
+    #[error("KROMETRAIL_VK_DEVICE requires a hexadecimal vendor:device pair (xxxx:xxxx)")]
+    InvalidDevice,
+    #[error("gamescope: {device} vkCreateDevice failed ({code}){previous}")]
+    DeviceCreation {
+        device: String,
+        code: i32,
+        previous: String,
+    },
     #[error("managed profile is already in use")]
     ProfileInUse { holder: Option<ProfileLockHolder> },
     #[error("managed profile is invalid")]
@@ -118,11 +132,14 @@ impl LaunchError {
                 krometrail_core::ErrorCode::BrowserNotFound
             }
             Self::ProfileInUse { .. } => krometrail_core::ErrorCode::ProfileInUse,
-            Self::InvalidProfile => krometrail_core::ErrorCode::InvalidInput,
+            Self::InvalidProfile | Self::InvalidDevice => krometrail_core::ErrorCode::InvalidInput,
             Self::ProcessTerminated => krometrail_core::ErrorCode::BrowserProcessTerminated,
             Self::ShutdownIncomplete => krometrail_core::ErrorCode::ShutdownIncomplete,
             Self::Cancelled => krometrail_core::ErrorCode::Cancelled,
             Self::NcuUnavailable
+            | Self::DeviceCreation { .. }
+            | Self::NoDevice
+            | Self::XvfbUnavailable
             | Self::VirtualUnavailable
             | Self::SpawnFailed
             | Self::StartupTimeout
@@ -135,6 +152,7 @@ impl LaunchError {
 /// before dropping the profile lease; field declaration order must not be able to reverse that
 /// safety rule during a future refactor.
 pub struct LaunchedChrome {
+    pub gamescope: Option<krometrail_core::NonEmptyText>,
     pub effective_display: BrowserDisplay,
     pub endpoint: LocalCdpEndpoint,
     pub profile: ProfileLease,
@@ -152,6 +170,7 @@ impl LaunchedChrome {
         process: ManagedChromeProcess,
     ) -> Self {
         Self {
+            gamescope: None,
             effective_display: BrowserDisplay::default(),
             endpoint,
             profile,
@@ -163,7 +182,8 @@ impl LaunchedChrome {
     /// Transfers the three owned resources to a session supervisor without running the launch
     /// guard's emergency Drop cleanup. The caller becomes responsible for their shutdown order.
     pub fn into_parts(self) -> (LocalCdpEndpoint, ProfileLease, ManagedChromeProcess) {
-        let this = std::mem::ManuallyDrop::new(self);
+        let mut this = std::mem::ManuallyDrop::new(self);
+        drop(this.gamescope.take());
         // SAFETY: `this` is never dropped after the fields are moved, and each field is read once.
         unsafe {
             (
@@ -269,6 +289,7 @@ impl SystemChromeLauncher {
         request
             .validate()
             .map_err(|_| LaunchError::InvalidProfile)?;
+        let mut gamescope = None;
         let (profile, mut process, effective_display) = if request.display == BrowserDisplay::Ncu {
             let url = initial_browser_url(request).to_owned();
             let (profile, process) =
@@ -293,6 +314,13 @@ impl SystemChromeLauncher {
                 .resolve(request.display, &executable, &self.config.profile_root)
                 .await;
             let mut command = display::command(&executable, mode);
+            let server = if matches!(mode, BrowserDisplay::Virtual | BrowserDisplay::VirtualCpu) {
+                let server =
+                    super::x11::start(&mut command, mode, self.config.startup_timeout).await?;
+                Some(server)
+            } else {
+                None
+            };
             command
                 .arg("--remote-debugging-address=127.0.0.1")
                 .arg("--remote-debugging-port=0")
@@ -302,28 +330,29 @@ impl SystemChromeLauncher {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
+
             command.arg(initial_browser_url(request));
             // The process guard and profile lease both exist before the first await below.
-            let process = match ManagedChromeProcess::spawn(&mut command) {
+            let mut process = match ManagedChromeProcess::spawn(&mut command) {
                 Ok(process) => process,
                 Err(_) => {
                     emit_launch_failed("process_spawn_failed");
-                    return Err(if mode == BrowserDisplay::Virtual {
-                        LaunchError::VirtualUnavailable
-                    } else {
-                        LaunchError::SpawnFailed
-                    });
+                    return Err(LaunchError::SpawnFailed);
                 }
             };
+            if let Some(server) = server {
+                gamescope = server.gamescope;
+                process.own_display(server.process, server.authority);
+            }
             (profile, process, mode)
         };
         tracing::info!(
             event = "browser.launch.started",
-            ownership = "managed",
             executable_kind = installations
                 .first()
-                .map(|installation| installation.product.as_str())
+                .map(|i| i.product.as_str())
                 .unwrap_or("unknown"),
+            ownership = "managed",
             profile_kind = profile.kind_string(),
             child_id = process.child_id(),
             elapsed_ms = started.elapsed().as_millis() as u64,
@@ -359,6 +388,7 @@ impl SystemChromeLauncher {
             elapsed_ms = started.elapsed().as_millis() as u64,
         );
         Ok(LaunchedChrome {
+            gamescope,
             effective_display,
             endpoint,
             profile,

@@ -274,3 +274,76 @@ fn stdin_read_failure_is_distinct_from_eof() {
     assert!(stderr.contains("stdin read failed"), "{stderr}");
     assert!(!stderr.contains("retry=safe"));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn gamescope_retries_only_device_creation_once_and_preserves_the_cause() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let root = tempfile::tempdir().unwrap();
+    let script = |name: &str, body: &str| {
+        let path = root.path().join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    };
+    let chrome = script("chrome", "echo 'Chromium 140.0.0.0'");
+    script(
+        "vulkaninfo",
+        r#"echo 'Devices:
+GPU0:
+vendorID = 0x1111
+deviceID = 0x0001
+deviceName = First
+GPU1:
+vendorID = 0x2222
+deviceID = 0x0002
+deviceName = Second
+GPU2:
+vendorID = 0x3333
+deviceID = 0x0003
+deviceName = Third'"#,
+    );
+    script(
+        "gamescope",
+        r#"
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = "--prefer-vk-device" ]; then echo "$2" >> "$PATH/attempts"; fi
+    shift
+done
+echo 'private output' >&2
+if [ -n "$FAIL_DEVICE" ]; then echo 'vulkan: vkCreateDevice failed (-3)' >&2; fi
+exit 1"#,
+    );
+    for failed in [true, false] {
+        let mut p = McpProcess::with_command(|cmd| {
+            cmd.env("VK_DRIVER_FILES", root.path().join("radeon_icd.json"))
+                .env("PATH", root.path())
+                .env("KROMETRAIL_PROFILE_ROOT", root.path().join("profiles"))
+                .env("FAIL_DEVICE", if failed { "yes" } else { "" })
+                .env("KROMETRAIL_VK_DEVICE", "2222:0002");
+        });
+        p.request("server/discover", json!({}));
+        let reply=p.request("tools/call",json!({"name":"start_browser","arguments":{"display":"virtual","profile":"temporary","executable":chrome}})).to_string();
+        assert!(!reply.contains("private output"));
+        let attempts = root.path().join("attempts");
+        if failed {
+            assert!(
+                reply.contains("browser_launch_failed")
+                    && reply.contains("gamescope")
+                    && reply.contains("vkCreateDevice failed (-3)"),
+                "{reply}"
+            );
+            assert_eq!(
+                fs::read_to_string(&attempts).unwrap(),
+                "2222:0002\n1111:0001\n"
+            );
+        } else {
+            assert!(
+                reply.contains("Virtual display requires Gamescope"),
+                "{reply}"
+            );
+            assert_eq!(fs::read_to_string(&attempts).unwrap(), "2222:0002\n");
+        }
+        fs::remove_file(attempts).unwrap();
+    }
+}

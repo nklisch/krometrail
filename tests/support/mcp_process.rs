@@ -42,12 +42,23 @@ impl McpProcess {
         Self::start_mode(OutputMode::Read, Some(input.into()))
     }
     fn start_mode(mode: OutputMode, input: Option<Stdio>) -> Self {
+        Self::configured(mode, input, |_| {})
+    }
+    pub fn with_command(configure: impl FnOnce(&mut Command)) -> Self {
+        Self::configured(OutputMode::Read, None, configure)
+    }
+    fn configured(
+        mode: OutputMode,
+        input: Option<Stdio>,
+        configure: impl FnOnce(&mut Command),
+    ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let command: Vec<String> = std::env::var("KROMETRAIL_TEST_MCP_COMMAND")
             .ok()
             .map(|s| serde_json::from_str(&s).expect("test command must be a JSON string array"))
             .unwrap_or_else(|| vec![env!("CARGO_BIN_EXE_krometrail").into(), "mcp".into()]);
-        let mut child = Command::new(&command[0])
+        let mut server = Command::new(&command[0]);
+        server
             .args(&command[1..])
             .env("KROMETRAIL_DATA_DIR", root.path().join("data"))
             .env("KROMETRAIL_FFMPEG_PATH", root.path().join("missing-ffmpeg"))
@@ -55,9 +66,9 @@ impl McpProcess {
             .env("TMPDIR", root.path())
             .stdin(input.unwrap_or_else(Stdio::piped))
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .stderr(Stdio::piped());
+        configure(&mut server);
+        let mut child = server.spawn().unwrap();
         let input = child.stdin.take();
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();

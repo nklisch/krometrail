@@ -358,6 +358,7 @@ impl BrowserConnector for ProductionBrowserConnector {
             let desktop_activity = launched
                 .as_ref()
                 .and_then(|chrome| chrome.process.desktop_activity());
+            let gamescope = launched.as_ref().and_then(|c| c.gamescope.clone());
             let effective_display = launched.as_ref().map(|chrome| chrome.effective_display);
             let protect_session = launched
                 .as_ref()
@@ -517,6 +518,7 @@ impl BrowserConnector for ProductionBrowserConnector {
                 browser_event_support: Mutex::new(connection.browser_event_support),
                 ownership,
                 profile,
+                gamescope,
                 effective_display,
                 desktop_activity,
                 state: Mutex::new(state.clone()),
@@ -676,6 +678,7 @@ pub(crate) struct SessionShared {
     browser_event_support: Mutex<crate::compatibility::BrowserEventSupport>,
     ownership: BrowserOwnership,
     profile: ProfileRef,
+    gamescope: Option<NonEmptyText>,
     effective_display: Option<krometrail_core::BrowserDisplay>,
     desktop_activity: Option<tokio::sync::watch::Sender<tokio::time::Instant>>,
     state: Mutex<SupervisorState>,
@@ -811,6 +814,7 @@ impl BrowserSessionPort for ProductionSession {
         let session_id = self.shared.session_id;
         let ownership = self.shared.ownership;
         let profile = self.shared.profile.clone();
+        let gamescope = self.shared.gamescope.clone();
         let effective_display = self.shared.effective_display;
         let capture = self.shared.capture.clone();
         let every_nth_frame = self.shared.every_nth_frame;
@@ -836,6 +840,7 @@ impl BrowserSessionPort for ProductionSession {
                 retention,
                 every_nth_frame,
             )?;
+            status.gamescope = gamescope;
             status.effective_display = effective_display;
             Ok(status)
         })
@@ -1018,6 +1023,15 @@ fn launch_error_to_core(error: &LaunchError) -> KrometrailError {
             return stable_error(
                 code,
                 "NCU private desktop launch unavailable. Check ncu and Chromium or choose headless.",
+            );
+        }
+        LaunchError::XvfbUnavailable
+        | LaunchError::NoDevice
+        | LaunchError::InvalidDevice
+        | LaunchError::DeviceCreation { .. } => {
+            return KrometrailError::from_browser_failure(
+                code,
+                NonEmptyText::new(error.to_string()).unwrap(),
             );
         }
         LaunchError::VirtualUnavailable => {
@@ -1386,6 +1400,7 @@ mod tests {
             compatibility: compatibility.clone(),
             ownership: BrowserOwnership::Managed,
             profile: ProfileRef::External,
+            gamescope: None,
             effective_display: None,
             desktop_activity: None,
             state: Mutex::new(SupervisorState::new(compatibility.clone())),
@@ -2615,6 +2630,7 @@ mod tests {
             browser_event_support: Mutex::new(crate::BrowserEventSupport::default()),
             ownership: BrowserOwnership::Attached,
             profile: ProfileRef::External,
+            gamescope: None,
             effective_display: None,
             desktop_activity: None,
             state: Mutex::new(state.clone()),

@@ -99,6 +99,8 @@ pub struct BrowserStatus {
     pub state: BrowserSessionState,
     pub ownership: BrowserOwnership,
     pub profile: ProfileRef,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gamescope: Option<NonEmptyText>,
     pub effective_display: Option<crate::BrowserDisplay>,
     pub compatibility: BrowserCompatibility,
     pub selected_target_id: Option<TargetId>,
@@ -114,6 +116,7 @@ struct BrowserStatusWire {
     state: BrowserSessionState,
     ownership: BrowserOwnership,
     profile: ProfileRef,
+    gamescope: Option<NonEmptyText>,
     effective_display: Option<crate::BrowserDisplay>,
     compatibility: BrowserCompatibility,
     selected_target_id: Option<TargetId>,
@@ -161,6 +164,7 @@ impl BrowserStatus {
             state,
             ownership,
             profile,
+            gamescope: None,
             effective_display: None,
             compatibility,
             selected_target_id,
@@ -194,6 +198,11 @@ impl<'de> Deserialize<'de> for BrowserStatus {
             if status.ownership == BrowserOwnership::Attached && w.effective_display.is_some() {
                 return Err(invalid("attached browsers have no managed display"));
             }
+            if w.gamescope.is_some() && w.effective_display != Some(crate::BrowserDisplay::Virtual)
+            {
+                return Err(invalid("gamescope requires virtual display"));
+            }
+            status.gamescope = w.gamescope;
             status.effective_display = w.effective_display;
             Ok(status)
         })

@@ -100,6 +100,7 @@ pub enum BrowserDisplay {
     Headless,
     Ncu,
     Virtual,
+    VirtualCpu,
     Desktop,
 }
 
@@ -126,7 +127,7 @@ struct LaunchBrowserWire {
     #[schemars(default)]
     focus: BrowserFocusPolicy,
     /// headless_gpu probes acceleration and falls back offscreen. ncu uses a
-    /// private temporary desktop. virtual uses Gamescope. desktop is visible.
+    /// private temporary desktop. virtual_cpu uses Xvfb without hardware acceleration. virtual uses Gamescope. desktop is visible.
     #[serde(default)]
     #[schemars(default)]
     display: BrowserDisplay,
@@ -267,7 +268,14 @@ mod initial_url_tests {
             parse(serde_json::json!({})).unwrap().display,
             BrowserDisplay::HeadlessGpu
         );
-        for display in ["headless_gpu", "headless", "ncu", "virtual", "desktop"] {
+        for display in [
+            "headless_gpu",
+            "headless",
+            "ncu",
+            "virtual",
+            "virtual_cpu",
+            "desktop",
+        ] {
             let launch = parse(serde_json::json!({"display":display})).unwrap();
             assert_eq!(serde_json::to_value(launch.display).unwrap(), display);
             if display == "ncu" {

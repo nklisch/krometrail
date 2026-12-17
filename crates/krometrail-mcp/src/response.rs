@@ -170,6 +170,8 @@ pub(crate) struct ConciseBrowserStatus {
     pub state: BrowserSessionState,
     pub ownership: BrowserOwnership,
     pub profile: ProfileRef,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gamescope: Option<krometrail_core::NonEmptyText>,
     pub effective_display: Option<krometrail_core::BrowserDisplay>,
     pub selected_target_id: Option<TargetId>,
     pub page_count: u32,
@@ -747,6 +749,7 @@ pub(crate) fn map_browser_status(
                 state: status.state,
                 ownership: status.ownership,
                 profile: status.profile,
+                gamescope: status.gamescope.clone(),
                 effective_display: status.effective_display,
                 selected_target_id: status.selected_target_id,
                 page_count,

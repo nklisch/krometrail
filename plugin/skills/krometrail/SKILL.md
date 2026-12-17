@@ -85,6 +85,7 @@ observation or retained-capture health. State those limits instead of treating t
 | `headless_gpu` (default) | Headless Chrome requesting GPU acceleration. A failed Linux WebGL probe selects `headless`. The server reuses the last check for up to one minute. Start and status report `effective_display`. Check the page renderer when the actual GPU matters. | Almost always. |
 | `headless` | Standard headless Chrome with browser-selected graphics. | Use the default graphics path without a GPU probe. |
 | `ncu` | A real headed Chrome in a private native-computer-use desktop that Krometrail creates and removes. Temporary profile by default. | The task needs a real window: native dialogs, a file chooser, browser chrome, OS-level input. |
+| `virtual_cpu` | Headed Chrome on private Xvfb with software rendering. | Sites that block headless Chrome. |
 | `virtual` | A real headed Chrome on an invisible display (needs `gamescope`). | A headed browser without NCU. |
 | `desktop` | A visible window on the user's own screen. | Only when the user asks to watch. |
 
@@ -98,6 +99,10 @@ the window or drive a native dialog. Krometrail briefly claims and releases an i
 during long browser tasks, leaving native claims alone. An abandoned session can expire
 after about a day without browser activity.
 `stop_browser` removes the desktop.
+
+For `virtual`, check `gamescope` in browser status for the device and any retry cause. Run
+`krometrail doctor` for device IDs. Set `KROMETRAIL_VK_DEVICE` to a listed ID in the server
+environment to prefer that GPU.
 
 With a `browser_slot`, `start_browser` uses a temporary profile unless you name one.
 
@@ -113,9 +118,9 @@ user's personal browser:
 
 - Always pass `profile` explicitly if you also pass `browser_slot` (named slots default to a
   disposable temporary profile).
-- Cookies and storage carry into `headless_gpu`, `headless`, `virtual`, and `desktop`. If a site
-  behaves differently under `HeadlessChrome`, use `display: "virtual"` (real headed Chrome offscreen
-  via Gamescope) with the named profile. Never use `display: "ncu"` with a reusable profile (NCU
+- Cookies and storage carry into `headless_gpu`, `headless`, `virtual_cpu`, `virtual`, and `desktop`. If a site
+  behaves differently under `HeadlessChrome`, use `display: "virtual_cpu"` (real headed Chrome offscreen
+  via Xvfb) with the named profile. Never use `display: "ncu"` with a reusable profile (NCU
   owns a disposable temporary profile).
 - Protected profiles (enabled by default on `agents`) refuse `evaluate_page` and arbitrary JS wait
   conditions so no agent can read cookies or storage tokens; use `read_dom` (bounded DOM state,

@@ -84,6 +84,14 @@ native-computer-use desktop that Krometrail creates and removes; `virtual` runs 
 invisible display; `desktop` is the only choice that opens a window on the user's own screen, and no
 failure of another choice falls back to it.
 
+On Linux `virtual_cpu` runs headed Chrome with software rendering on a private Xvfb server. It skips
+Vulkan discovery and gamescope. Both X11 modes close Chrome before stopping the display.
+
+The `virtual` display excludes NVIDIA unless explicitly selected. It prefers `KROMETRAIL_VK_DEVICE` or the first eligible hardware device listed by
+`vulkaninfo --summary`. If gamescope exits on `vkCreateDevice` failure, launch retries once with the
+first other device. Status reports the gamescope selection and any first failure. Exhausted device
+creation failures identify gamescope and the Vulkan result in `browser_launch_failed`.
+
 Every tool accepts an optional `browser_slot` name. Each name owns an independent browser session,
 selected page and interaction history within one Krometrail process, so agents working at the same time
 do not move or stop each other's browser. Calls without a name share the default slot.

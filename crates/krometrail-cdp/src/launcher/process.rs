@@ -37,6 +37,8 @@ pub enum ProcessError {
 /// The sole authority for terminating a managed browser tree.
 pub struct ManagedChromeProcess {
     child: Option<Child>,
+    display: Option<Box<Self>>,
+    authority: Option<tempfile::NamedTempFile>,
     desktop: Option<super::display::NcuDesktop>,
     pid: u32,
     /// The PGID captured after spawning an isolated child. `None` means the child was supplied
@@ -53,6 +55,8 @@ impl ManagedChromeProcess {
         let process_group = owned_process_group(pid);
         Ok(Self {
             child: Some(child),
+            display: None,
+            authority: None,
             desktop: None,
             pid,
             process_group,
@@ -64,6 +68,8 @@ impl ManagedChromeProcess {
         let pid = child.id();
         Self {
             child: Some(child),
+            display: None,
+            authority: None,
             desktop: None,
             pid,
             process_group: None,
@@ -73,6 +79,8 @@ impl ManagedChromeProcess {
     pub(super) fn ncu(desktop: super::display::NcuDesktop, pid: u32) -> Self {
         Self {
             child: None,
+            display: None,
+            authority: None,
             desktop: Some(desktop),
             pid,
             process_group: None,
@@ -84,6 +92,19 @@ impl ManagedChromeProcess {
         &self,
     ) -> Option<tokio::sync::watch::Sender<tokio::time::Instant>> {
         self.desktop.as_ref().map(|d| d.activity.clone())
+    }
+
+    pub(super) fn own_display(
+        &mut self,
+        display: Self,
+        authority: Option<tempfile::NamedTempFile>,
+    ) {
+        self.display = Some(Box::new(display));
+        self.authority = authority;
+    }
+
+    pub(super) fn take_stderr(&mut self) -> Option<std::process::ChildStderr> {
+        self.child.as_mut()?.stderr.take()
     }
 
     pub fn child_id(&self) -> u32 {
@@ -156,6 +177,30 @@ impl ManagedChromeProcess {
     /// Like [`Self::terminate`], optionally giving an already-dispatched CDP `Browser.close`
     /// command a chance to exit the browser leader cleanly before signaling it.
     pub async fn terminate_with_close_pending(
+        &mut self,
+        grace: Duration,
+        close_already_requested: bool,
+    ) -> Result<ProcessTermination, ProcessError> {
+        // Chrome and its helpers must release X11 before the compositor exits.
+        if self.display.is_some() {
+            let deadline = tokio::time::Instant::now() + grace;
+            let browser = self
+                .terminate_one(grace * 2 / 3, close_already_requested)
+                .await?;
+            if let Some(mut display) = self.display.take() {
+                display
+                    .terminate_one(
+                        deadline.saturating_duration_since(tokio::time::Instant::now()),
+                        false,
+                    )
+                    .await?;
+            }
+            return Ok(browser);
+        }
+        self.terminate_one(grace, close_already_requested).await
+    }
+
+    async fn terminate_one(
         &mut self,
         grace: Duration,
         close_already_requested: bool,
@@ -233,6 +278,12 @@ impl ManagedChromeProcess {
     /// force-killed only while the captured PGID is demonstrably ours; after the leader exits,
     /// `/proc` membership prevents a recycled PID/PGID from becoming an unrelated signal target.
     pub(crate) fn force_kill_now(&mut self) -> bool {
+        let browser = self.force_one();
+        let display = self.display.as_mut().is_none_or(|d| d.force_one());
+        browser && display
+    }
+
+    fn force_one(&mut self) -> bool {
         if let Some(mut desktop) = self.desktop.take() {
             return desktop.destroy();
         }
@@ -523,6 +574,36 @@ mod tests {
         assert_eq!(
             process.wait_for_termination().await.unwrap().exit,
             SanitizedProcessExit::Code(7)
+        );
+    }
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn chrome_exits_before_display_receives_termination() {
+        let root = tempfile::tempdir().unwrap();
+        let launch = |role: &str| {
+            let mut command = Command::new("sh");
+            command.current_dir(root.path()).args([
+                "-c",
+                r#"trap 'echo "$0" >> order; exit 0' TERM
+                touch "$0"
+                while :; do sleep 0.02; done"#,
+                role,
+            ]);
+            ManagedChromeProcess::spawn(&mut command).unwrap()
+        };
+        let mut chrome = launch("browser");
+        chrome.own_display(launch("display"), None);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !root.path().join("browser").exists() || !root.path().join("display").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        chrome.terminate(Duration::from_secs(3)).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("order")).unwrap(),
+            "browser\ndisplay\n"
         );
     }
 }
