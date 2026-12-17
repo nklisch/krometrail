@@ -38,6 +38,7 @@ define_stable_enum! {
         EvaluationFailed => "evaluation_failed",
         NavigationFailed => "navigation_failed",
         InteractionFailed => "interaction_failed",
+        ClickGuardReused => "click_guard_reused",
         WaitTimedOut => "wait_timed_out",
         ReconnectExhausted => "reconnect_exhausted",
         Cancelled => "cancelled",
@@ -140,6 +141,18 @@ pub enum RetryAdvice {
     AfterRecovery,
 }
 
+/// Whether an action's browser input was honestly confirmed dispatched.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DispatchStatus {
+    /// Browser acknowledged dispatching the complete input gesture.
+    Yes,
+    /// Failure or refusal occurred before the input gesture was handed to the browser.
+    No,
+    /// Input was handed to the browser transport but confirmation was lost, timed out, or interrupted.
+    Unknown,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ErrorContext {
     pub session_id: Option<SessionId>,
@@ -210,6 +223,8 @@ pub struct KrometrailError {
     pub recovery: Option<NonEmptyText>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persistence: Option<PersistenceFailure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatched: Option<DispatchStatus>,
 }
 
 impl fmt::Display for ErrorCode {
@@ -312,6 +327,9 @@ impl ErrorCode {
             Self::InteractionFailed => {
                 Some("retry against a current target, or refresh the snapshot if the page changed")
             }
+            Self::ClickGuardReused => Some(
+                "this guard_key was already claimed by an earlier click; inspect the page to verify whether that action succeeded and use a new guard_key only if a fresh action is genuinely required",
+            ),
             Self::WaitTimedOut => {
                 Some("inspect the current page state or increase the explicit wait timeout")
             }
@@ -349,6 +367,7 @@ impl KrometrailError {
             retry: RetryAdvice::Never,
             recovery: None,
             persistence: None,
+            dispatched: None,
         }
     }
 
@@ -392,6 +411,11 @@ impl KrometrailError {
 
     pub fn with_persistence(mut self, failure: PersistenceFailure) -> Self {
         self.persistence = Some(failure);
+        self
+    }
+
+    pub fn with_dispatched(mut self, dispatched: DispatchStatus) -> Self {
+        self.dispatched = Some(dispatched);
         self
     }
 }

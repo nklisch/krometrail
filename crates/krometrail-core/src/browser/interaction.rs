@@ -1,4 +1,5 @@
 use std::{
+    fmt,
     num::NonZeroU32,
     path::{Component, Path},
 };
@@ -7,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    InteractionId, NonEmptyText, Result, SessionTime,
+    DispatchStatus, InteractionId, NonEmptyText, Result, SessionTime,
     error::invalid,
     validation::{delegate_json_schema, deserialize_validated},
 };
@@ -23,6 +24,7 @@ const MAX_PATH_BYTES: usize = 4_096;
 const MAX_PATH_COMPONENTS: usize = 32;
 const MAX_KEY_CHORDS: usize = 32;
 const MAX_CLICK_COUNT: u8 = 3;
+const MAX_CLICK_GUARD_KEY_BYTES: usize = 256;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -498,6 +500,51 @@ macro_rules! request_wire {
     };
 }
 
+/// Caller-supplied single-use key for a guarded click.
+///
+/// Once claimed durably on disk right before mouse press dispatch, any later click carrying the
+/// same key is refused before touching the browser so a crash or replay can never submit a second
+/// paid or irreversible action.
+#[derive(Clone, Eq, Hash, PartialEq, Serialize, schemars::JsonSchema)]
+#[serde(transparent)]
+pub struct ClickGuardKey(#[schemars(length(min = 1, max = MAX_CLICK_GUARD_KEY_BYTES))] String);
+
+impl ClickGuardKey {
+    pub fn new(value: impl Into<String>) -> Result<Self> {
+        let value = value.into();
+        if value.is_empty() || value.len() > MAX_CLICK_GUARD_KEY_BYTES {
+            return Err(invalid("guard_key must be between 1 and 256 UTF-8 bytes"));
+        }
+        if value.trim() != value || value.trim().is_empty() {
+            return Err(invalid(
+                "guard_key must not be whitespace-only or have leading or trailing whitespace",
+            ));
+        }
+        if value.chars().any(char::is_control) {
+            return Err(invalid("guard_key must not contain control characters"));
+        }
+        Ok(Self(value))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for ClickGuardKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClickGuardKey")
+            .field("utf8_bytes", &self.0.len())
+            .finish()
+    }
+}
+
+impl<'de> Deserialize<'de> for ClickGuardKey {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        deserialize_validated(d, |value: String| Self::new(value))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ClickRequest {
     pub target: PageSelection,
@@ -506,6 +553,8 @@ pub struct ClickRequest {
     pub modifiers: Modifiers,
     pub click_count: u8,
     pub wait_for_navigation: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard_key: Option<ClickGuardKey>,
 }
 #[derive(Deserialize, schemars::JsonSchema)]
 struct ClickRequestWire {
@@ -520,6 +569,11 @@ struct ClickRequestWire {
     click_count: u8,
     #[serde(default)]
     wait_for_navigation: bool,
+    /// Optional single-use idempotency key recorded durably on disk before mouse-press dispatch.
+    /// A second click with the same key is refused without touching the page, even across crashes
+    /// or process restarts.
+    #[serde(default)]
+    guard_key: Option<ClickGuardKey>,
 }
 const fn default_click_count() -> u8 {
     1
@@ -543,19 +597,27 @@ impl ClickRequest {
             modifiers,
             click_count,
             wait_for_navigation,
+            guard_key: None,
         })
+    }
+
+    pub fn with_guard_key(mut self, guard_key: ClickGuardKey) -> Self {
+        self.guard_key = Some(guard_key);
+        self
     }
 }
 delegate_json_schema!(ClickRequest => ClickRequestWire);
 request_wire!(ClickRequest, ClickRequestWire, |w: ClickRequestWire| {
-    Self::new(
+    let mut request = Self::new(
         w.target,
         w.locator,
         w.button,
         w.modifiers,
         w.click_count,
         w.wait_for_navigation,
-    )
+    )?;
+    request.guard_key = w.guard_key;
+    Ok(request)
 });
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -865,6 +927,8 @@ pub struct InteractionRecord {
     pub locator: LocatorSummary,
     pub target_role: Option<super::ExpectationTargetRole>,
     pub outcome: InteractionOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatched: Option<DispatchStatus>,
     pub postcondition: InteractionPostcondition,
     pub expectation_note: Option<ExpectationNote>,
     pub parent_batch: Option<InteractionId>,
@@ -880,6 +944,8 @@ struct InteractionRecordWire {
     locator: LocatorSummary,
     target_role: Option<super::ExpectationTargetRole>,
     outcome: InteractionOutcome,
+    #[serde(default)]
+    dispatched: Option<DispatchStatus>,
     postcondition: InteractionPostcondition,
     expectation_note: Option<ExpectationNote>,
     parent_batch: Option<InteractionId>,
@@ -927,12 +993,18 @@ impl InteractionRecord {
             locator,
             target_role,
             outcome,
+            dispatched: None,
             postcondition,
             expectation_note: None,
             parent_batch,
         };
         record.refresh_expectation_note();
         Ok(record)
+    }
+
+    pub fn with_dispatched(mut self, dispatched: DispatchStatus) -> Self {
+        self.dispatched = Some(dispatched);
+        self
     }
 
     pub fn refresh_expectation_note(&mut self) {
@@ -978,7 +1050,7 @@ request_wire!(
                 "interaction target role requires a reference locator",
             ));
         }
-        let record = Self::new(
+        let mut record = Self::new(
             w.id,
             w.context,
             w.dispatch_time,
@@ -991,6 +1063,7 @@ request_wire!(
             w.postcondition,
             w.parent_batch,
         )?;
+        record.dispatched = w.dispatched;
         if record.expectation_note != serialized_note {
             return Err(invalid(
                 "interaction expectation note does not match its action, role, or postcondition facts",
@@ -1033,7 +1106,7 @@ impl BrowserActionRequest for ClickRequest {
     }
     fn sanitize(&self) -> SanitizedParameters {
         safe_parameters(
-            json!({"button":self.button,"modifiers":modifiers_json(self.modifiers),"click_count":self.click_count,"wait_for_navigation":self.wait_for_navigation,"locator":locator_json(self.locator())}),
+            json!({"button":self.button,"modifiers":modifiers_json(self.modifiers),"click_count":self.click_count,"wait_for_navigation":self.wait_for_navigation,"guarded":self.guard_key.is_some(),"locator":locator_json(self.locator())}),
         )
     }
 }
@@ -1349,6 +1422,37 @@ mod tests {
             error
                 .to_string()
                 .contains("interaction target role requires a reference locator")
+        );
+    }
+
+    #[test]
+    fn click_guard_key_validates_bounds_and_redacts_debug_and_sanitized_params() {
+        assert!(ClickGuardKey::new("").is_err());
+        assert!(ClickGuardKey::new("   ").is_err());
+        assert!(ClickGuardKey::new(" leading").is_err());
+        assert!(ClickGuardKey::new("trailing ").is_err());
+        assert!(ClickGuardKey::new("bad\nkey").is_err());
+        assert!(ClickGuardKey::new("x".repeat(MAX_CLICK_GUARD_KEY_BYTES + 1)).is_err());
+
+        let key = ClickGuardKey::new("meshy-secret-task-99").unwrap();
+        assert!(!format!("{key:?}").contains("meshy-secret-task-99"));
+
+        let click = ClickRequest::new(
+            PageSelection::Target(target()),
+            InteractionLocator::Element(ElementLocator::Reference(reference())),
+            MouseButton::Left,
+            Modifiers::default(),
+            1,
+            false,
+        )
+        .unwrap()
+        .with_guard_key(key);
+        let sanitized = click.sanitize();
+        assert_eq!(sanitized.as_json()["guarded"], json!(true));
+        assert!(
+            !serde_json::to_string(sanitized.as_json())
+                .unwrap()
+                .contains("meshy-secret-task-99")
         );
     }
 }

@@ -250,6 +250,7 @@ pub(crate) fn build_runtime(diagnostics: DiagnosticContext) -> Result<Runtime> {
             mcp_config.enabled_capabilities().to_vec(),
         )
         .with_managed_download_root(data_directory.join("browser-downloads"))
+        .with_click_guard_root(data_directory.join("click-guards"))
         .with_interaction_evidence(Arc::clone(&storage.store) as Arc<dyn InteractionEvidenceSink>),
     );
     Ok(Runtime::new(RuntimeDependencies {
