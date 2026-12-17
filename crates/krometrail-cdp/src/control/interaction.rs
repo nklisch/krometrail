@@ -1,10 +1,11 @@
 use krometrail_core::{
-    ActionDefinition, ActionabilityRequirement, BROWSER_OPERATION_REGISTRY, BrowserActionRequest,
-    BrowserOperationKind, BrowserOperationRequest, BrowserOperationResult, CompletionKind,
-    CoordinateSpace, CssPoint, DispatchStatus, ErrorCode, InteractionId, InteractionLocator,
-    InteractionOutcome, InteractionPostcondition, InteractionRecord, InteractionResult,
-    LiveObservationRequest, LocatorSummary, NonEmptyText, ObservationContext, PageSelection,
-    Result, SanitizedParameters, SideChannelSignals, TargetId, TargetVisibility,
+    AcceptedLocator, ActionCategory, ActionDefinition, ActionabilityRequirement,
+    BROWSER_OPERATION_REGISTRY, BrowserActionRequest, BrowserOperationKind,
+    BrowserOperationRequest, BrowserOperationResult, CompletionKind, CoordinateSpace, CssPoint,
+    DEFAULT_FILE_CHOOSER_TIMEOUT_MILLIS, DispatchStatus, ErrorCode, FileChooserMode, InteractionId,
+    InteractionLocator, InteractionOutcome, InteractionPostcondition, InteractionRecord,
+    InteractionResult, LiveObservationRequest, LocatorSummary, NonEmptyText, ObservationContext,
+    PageSelection, Result, SanitizedParameters, SideChannelSignals, TargetId, TargetVisibility,
 };
 use serde_json::{Value, json};
 
@@ -27,6 +28,14 @@ use crate::{
 
 const NAVIGATION_AWARE_WINDOW: std::time::Duration = std::time::Duration::from_millis(750);
 const INTERACTION_PHASE_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
+const ACTION_UPLOAD_CHOOSER: ActionDefinition = ActionDefinition {
+    category: ActionCategory::Pointer,
+    actionability: ActionabilityRequirement::Actionable,
+    locator: AcceptedLocator::Element,
+    completion: CompletionKind::Settled,
+    display_name: "Upload files via chooser",
+    expectations: &[],
+};
 const POPUP_STALL_COMPLETION_GRACE: std::time::Duration = std::time::Duration::from_millis(750);
 /// Ceiling for the silent post-action state probe. It runs concurrently with
 /// the compositor rendezvous and live observation, so this bounds the
@@ -82,6 +91,11 @@ impl ResolvedTarget {
     }
 }
 
+struct DispatchOutcome {
+    dispatched: Option<DispatchStatus>,
+    chooser_mode: Option<FileChooserMode>,
+}
+
 struct InteractionPlan {
     kind: BrowserOperationKind,
     action: &'static ActionDefinition,
@@ -89,6 +103,7 @@ struct InteractionPlan {
     locator: Option<InteractionLocator>,
     sanitized: SanitizedParameters,
     navigation_aware: bool,
+    dispatch_window: std::time::Duration,
 }
 
 impl PageControl {
@@ -284,8 +299,8 @@ impl PageControl {
                         cancel,
                         generation,
                     ) => {
-                        let dispatched = result?;
-                        Ok((false, dispatched))
+                        let outcome = result?;
+                        Ok((false, outcome))
                     }
                     event = cancel.race(generation, bound.target_id, events.recv()) => {
                         let blocked = dialog_event_opened(event, bound.target_id)
@@ -296,12 +311,15 @@ impl PageControl {
                                     error
                                 }
                             })?;
-                        let dispatched = is_click.then_some(DispatchStatus::Unknown);
-                        Ok((blocked, dispatched))
+                        let outcome = DispatchOutcome {
+                            dispatched: is_click.then_some(DispatchStatus::Unknown),
+                            chooser_mode: None,
+                        };
+                        Ok((blocked, outcome))
                     }
                 }
             } else {
-                let dispatched = self
+                let outcome = self
                     .dispatch_action(
                         transport,
                         &bound,
@@ -313,19 +331,25 @@ impl PageControl {
                         generation,
                     )
                     .await?;
-                Ok((false, dispatched))
+                Ok((false, outcome))
             }
         };
-        let (mut observation_blocked, click_dispatched) =
+        let (mut observation_blocked, dispatch_outcome) =
             if plan.kind == BrowserOperationKind::HandleDialog {
                 dispatch.await?
             } else {
-                match tokio::time::timeout(INTERACTION_PHASE_WINDOW, dispatch).await {
+                match tokio::time::timeout(plan.dispatch_window, dispatch).await {
                     Ok(result) => result?,
                     // A modal can block the in-flight input response before cdpkit yields its named
                     // event. Preserve that blocked state for a following HandleDialog operation,
                     // and report click dispatch honestly as unknown.
-                    Err(_) => (true, is_click.then_some(DispatchStatus::Unknown)),
+                    Err(_) => (
+                        true,
+                        DispatchOutcome {
+                            dispatched: is_click.then_some(DispatchStatus::Unknown),
+                            chooser_mode: None,
+                        },
+                    ),
                 }
             };
         let mut completion_degraded = None;
@@ -602,8 +626,11 @@ impl PageControl {
             postcondition,
             execution_context.parent_batch,
         )?;
-        if let Some(dispatched) = click_dispatched {
+        if let Some(dispatched) = dispatch_outcome.dispatched {
             record = record.with_dispatched(dispatched);
+        }
+        if let Some(chooser_mode) = dispatch_outcome.chooser_mode {
+            record = record.with_chooser_mode(chooser_mode);
         }
         Ok((
             wrap_interaction_result(
@@ -757,7 +784,11 @@ impl PageControl {
         interaction_id: InteractionId,
         cancel: &OperationCancellation,
         generation: u64,
-    ) -> Result<Option<DispatchStatus>> {
+    ) -> Result<DispatchOutcome> {
+        let none = || DispatchOutcome {
+            dispatched: None,
+            chooser_mode: None,
+        };
         match request {
             BrowserOperationRequest::Click(request) => {
                 let guard =
@@ -770,31 +801,34 @@ impl PageControl {
                             session_id: self.session_id,
                             interaction_id,
                         });
-                super::pointer::click(
+                let dispatched = super::pointer::click(
                     transport, bound, request, resolved, guard, cancel, generation,
                 )
-                .await
-                .map(Some)
+                .await?;
+                Ok(DispatchOutcome {
+                    dispatched: Some(dispatched),
+                    chooser_mode: None,
+                })
             }
             BrowserOperationRequest::Fill(request) => {
                 super::keyboard::fill(transport, bound, request, resolved, cancel, generation)
                     .await
-                    .map(|()| None)
+                    .map(|()| none())
             }
             BrowserOperationRequest::PressKeys(request) => {
                 super::keyboard::press_keys(transport, bound, request, resolved, cancel, generation)
                     .await
-                    .map(|()| None)
+                    .map(|()| none())
             }
             BrowserOperationRequest::SelectOption(request) => {
                 super::form::select_option(transport, bound, request, resolved, cancel, generation)
                     .await
-                    .map(|()| None)
+                    .map(|()| none())
             }
             BrowserOperationRequest::Hover(request) => {
                 super::pointer::hover(transport, bound, request, resolved, cancel, generation)
                     .await
-                    .map(|()| None)
+                    .map(|()| none())
             }
             BrowserOperationRequest::Drag(request) => {
                 let destination = self
@@ -818,22 +852,27 @@ impl PageControl {
                     generation,
                 )
                 .await
-                .map(|()| None)
+                .map(|()| none())
             }
             BrowserOperationRequest::Scroll(request) => {
                 super::pointer::scroll(transport, bound, request, resolved, cancel, generation)
                     .await
-                    .map(|()| None)
+                    .map(|()| none())
             }
             BrowserOperationRequest::UploadFiles(request) => {
-                super::upload::upload_files(transport, bound, request, resolved, cancel, generation)
-                    .await
-                    .map(|()| None)
+                let chooser_mode = super::upload::upload_files(
+                    transport, bound, request, resolved, cancel, generation,
+                )
+                .await?;
+                Ok(DispatchOutcome {
+                    dispatched: None,
+                    chooser_mode,
+                })
             }
             BrowserOperationRequest::HandleDialog(request) => {
                 super::dialog::handle_dialog(transport, bound, request, cancel, generation)
                     .await
-                    .map(|()| None)
+                    .map(|()| none())
             }
             _ => Err(interaction_error(
                 bound.target_id,
@@ -1266,13 +1305,26 @@ fn interaction_plan(request: &BrowserOperationRequest) -> Result<InteractionPlan
             ));
         }
     };
+    let mut action = definition;
+    let mut dispatch_window = INTERACTION_PHASE_WINDOW;
+    if let BrowserOperationRequest::UploadFiles(value) = request
+        && value.via_chooser
+    {
+        action = &ACTION_UPLOAD_CHOOSER;
+        let chooser_ms = value
+            .chooser_timeout_ms
+            .unwrap_or(DEFAULT_FILE_CHOOSER_TIMEOUT_MILLIS);
+        dispatch_window =
+            INTERACTION_PHASE_WINDOW.max(std::time::Duration::from_millis(chooser_ms + 5_000));
+    }
     Ok(InteractionPlan {
         kind: request.kind(),
-        action: definition,
+        action,
         target,
         locator,
         sanitized,
         navigation_aware,
+        dispatch_window,
     })
 }
 

@@ -2819,7 +2819,7 @@ fn upload_target_not_file_input(target_id: TargetId) -> krometrail_core::Krometr
     )
     .with_recovery(
         NonEmptyText::new(
-            "target the page's native input[type=file] directly (CSS selector escape hatch) or an element associated with it",
+            "target the page's native input[type=file] directly (CSS selector escape hatch), target an element associated with it, or pass via_chooser: true to click this control and intercept the native file chooser",
         )
         .expect("static upload recovery is non-empty"),
     )

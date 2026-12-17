@@ -59,10 +59,11 @@ pub use events::{
 };
 pub use interaction::{
     AcceptedLocator, ActionCategory, ActionDefinition, ActionabilityRequirement,
-    BrowserActionRequest, ClickGuardKey, ClickRequest, CompletionKind, DialogAction, DragRequest,
-    FillMode, FillRequest, HandleDialogRequest, HoverRequest, InteractionLocator,
-    InteractionOutcome, InteractionRecord, InteractionResult, KeyChord, KeySegment, LocatorKind,
-    LocatorSummary, Modifier, Modifiers, MouseButton, NamedKey, PressKeysRequest,
+    BrowserActionRequest, ClickGuardKey, ClickRequest, CompletionKind,
+    DEFAULT_FILE_CHOOSER_TIMEOUT_MILLIS, DialogAction, DragRequest, FileChooserMode, FillMode,
+    FillRequest, HandleDialogRequest, HoverRequest, InteractionLocator, InteractionOutcome,
+    InteractionRecord, InteractionResult, KeyChord, KeySegment, LocatorKind, LocatorSummary,
+    MAX_FILE_CHOOSER_TIMEOUT_MILLIS, Modifier, Modifiers, MouseButton, NamedKey, PressKeysRequest,
     SanitizedParameters, ScrollDelta, ScrollRequest, SelectOptionRequest, SelectValue,
     UploadFilesRequest, ValidatedFilePath,
 };
@@ -81,11 +82,11 @@ pub use observation::{
     MAX_GENERIC_CONTAINER_TEXT_BYTES, MAX_SEMANTIC_MATCH_LIMIT, MAX_SEMANTIC_QUERY_TEXT_BYTES,
     MAX_SEMANTIC_RELAXED_CANDIDATES, NavigationState, NodeReference, NormalizedTextNeedle,
     ObservationContext, ObservationPart, PageSnapshot, PageState, QueryPageRequest,
-    QueryPageResult, ReadOnlyEvaluationRequest, RelaxedMatchCandidates, ScreenshotMetadata,
-    ScreenshotRequest, ScreenshotTarget, SemanticMatch, SemanticQuery, SemanticQueryOutcome,
-    SemanticTextMatch, SemanticTextMatchMode, SnapshotGeneration, SnapshotNode, SnapshotNodeId,
-    SnapshotPageAnchor, SnapshotPageRequest, ViewportState, collapsed_semantic_text_bytes,
-    normalize_semantic_text,
+    QueryPageResult, ReadOnlyEvaluationRequest, RelaxedMatchCandidates, SavedFileReceipt,
+    ScreenshotMetadata, ScreenshotRequest, ScreenshotTarget, SemanticMatch, SemanticQuery,
+    SemanticQueryOutcome, SemanticTextMatch, SemanticTextMatchMode, SnapshotGeneration,
+    SnapshotNode, SnapshotNodeId, SnapshotPageAnchor, SnapshotPageRequest, ViewportState,
+    collapsed_semantic_text_bytes, normalize_semantic_text,
 };
 pub use operation::{
     BROWSER_OPERATION_REGISTRY, BrowserOperationDefinition, BrowserOperationKind,

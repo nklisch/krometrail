@@ -1356,6 +1356,13 @@ fn project_operation(
                 .get("guarded")
                 .and_then(Value::as_bool)
                 == Some(true);
+            let chooser_mode = value.record.chooser_mode;
+            let attached_file_count = value
+                .record
+                .sanitized_parameters
+                .as_json()
+                .get("count")
+                .and_then(Value::as_u64);
             let (observation, warnings, image) = project_live_observation(
                 value.observation,
                 ImageRole::PostAction,
@@ -1377,6 +1384,12 @@ fn project_operation(
                     json!(click_dispatched.unwrap_or(krometrail_core::DispatchStatus::Unknown));
                 if click_guarded {
                     result["guard_key_recorded"] = json!(true);
+                }
+            }
+            if let Some(mode) = chooser_mode {
+                result["chooser_mode"] = json!(mode);
+                if let Some(count) = attached_file_count {
+                    result["attached_file_count"] = json!(count);
                 }
             }
             if let Some(note) = value.record.expectation_note {
