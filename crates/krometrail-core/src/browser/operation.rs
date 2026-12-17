@@ -14,10 +14,10 @@ use super::{
     LiveObservationRequest, NavigatePageRequest, PageAssetInventory, PageContextInventory,
     PageFrameInventory, PageOperationResult, PageSelection, PageSnapshot, PageState, PageStatus,
     PressKeysRequest, QueryPageRequest, QueryPageResult, ReadClipboardRequest,
-    ReadOnlyEvaluationRequest, ReloadPageRequest, ScreenshotRequest, ScrollRequest,
-    SelectOptionRequest, SelectPageRequest, SetViewportRequest, SnapshotPageRequest,
-    UploadFilesRequest, ViewportOperationResult, WaitForDownloadRequest, WaitForPageRequest,
-    WaitForPageResult, WaitRequest, WaitResult, WriteClipboardRequest,
+    ReadOnlyEvaluationRequest, ReloadPageRequest, SaveDownloadRequest, SaveDownloadResult,
+    ScreenshotRequest, ScrollRequest, SelectOptionRequest, SelectPageRequest, SetViewportRequest,
+    SnapshotPageRequest, UploadFilesRequest, ViewportOperationResult, WaitForDownloadRequest,
+    WaitForPageRequest, WaitForPageResult, WaitRequest, WaitResult, WriteClipboardRequest,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -382,6 +382,9 @@ define_browser_operations! {
     WaitForDownload(WaitForDownloadRequest) => DownloadInventory {
         stable_name: "wait_for_download", description: "Wait after a required cursor (from list_downloads or an interaction postcondition downloads.cursor_before) for a managed download lifecycle change.", mutability: ReadOnly, evidence: RequestedOnly, scope: Browser, batchable: false, action: None,
     },
+    SaveDownload(SaveDownloadRequest) => SaveDownloadResult {
+        stable_name: "save_download", description: "Stream a completed managed download to a caller-named local file path, returning byte size and SHA-256.", mutability: ReadOnly, evidence: RequestedOnly, scope: Browser, batchable: false, action: None,
+    },
     CancelDownload(CancelDownloadRequest) => CancelDownloadResult {
         stable_name: "cancel_download", description: "Cancel one active managed-session download.", mutability: StateChanging, evidence: RequestedOnly, scope: Browser, batchable: false, action: None,
     },
@@ -511,6 +514,7 @@ mod tests {
                         | BrowserOperationKind::WriteClipboard
                         | BrowserOperationKind::ListDownloads
                         | BrowserOperationKind::WaitForDownload
+                        | BrowserOperationKind::SaveDownload
                         | BrowserOperationKind::CancelDownload
                         | BrowserOperationKind::Batch
                 ))
@@ -535,6 +539,7 @@ mod tests {
                         | BrowserOperationKind::WriteClipboard
                         | BrowserOperationKind::ListDownloads
                         | BrowserOperationKind::WaitForDownload
+                        | BrowserOperationKind::SaveDownload
                         | BrowserOperationKind::CancelDownload
                         | BrowserOperationKind::Batch
                 ))

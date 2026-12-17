@@ -1289,6 +1289,7 @@ fn project_operation(
         BrowserOperationResult::ReadClipboard(value) => serializable(*value),
         BrowserOperationResult::ListDownloads(value)
         | BrowserOperationResult::WaitForDownload(value) => serializable(*value),
+        BrowserOperationResult::SaveDownload(value) => serializable(*value),
         BrowserOperationResult::CancelDownload(value) => serializable(*value),
         BrowserOperationResult::CreatePage(value)
         | BrowserOperationResult::SelectPage(value)

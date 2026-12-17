@@ -162,6 +162,7 @@ fn project_result(
         | BrowserOperationResult::ReadClipboard(_)
         | BrowserOperationResult::ListDownloads(_)
         | BrowserOperationResult::WaitForDownload(_)
+        | BrowserOperationResult::SaveDownload(_)
         | BrowserOperationResult::Wait(_)
         | BrowserOperationResult::Batch(_) => None,
         BrowserOperationResult::CreatePage(_)

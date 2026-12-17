@@ -154,6 +154,7 @@ pub(super) async fn execute_operation_unfenced(
             | BrowserOperationRequest::WriteClipboard(_)
             | BrowserOperationRequest::ListDownloads(_)
             | BrowserOperationRequest::WaitForDownload(_)
+            | BrowserOperationRequest::SaveDownload(_)
             | BrowserOperationRequest::CancelDownload(_)
     ) && shared.ownership != BrowserOwnership::Managed
     {
@@ -227,6 +228,16 @@ pub(super) async fn execute_operation_unfenced(
                 .wait_with_cancellation(request, None)
                 .await
                 .map(|value| BrowserOperationResult::WaitForDownload(Box::new(value)))
+        }
+        BrowserOperationRequest::SaveDownload(request) => {
+            let authority = shared
+                .downloads
+                .as_ref()
+                .expect("managed ownership has download authority");
+            authority
+                .save_to_path(request)
+                .await
+                .map(|value| BrowserOperationResult::SaveDownload(Box::new(value)))
         }
         BrowserOperationRequest::CancelDownload(request) => {
             let authority = shared

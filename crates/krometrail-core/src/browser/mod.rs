@@ -63,8 +63,9 @@ pub use local_io::{
     CancelDownloadRequest, CancelDownloadResult, ClipboardRead, ClipboardWriteResult,
     DownloadDisplayName, DownloadInventory, DownloadSequence, DownloadState, ListDownloadsRequest,
     MAX_CLIPBOARD_TEXT_BYTES, MAX_DOWNLOAD_WAIT_MILLIS, MAX_MANAGED_DOWNLOAD_BYTES,
-    MAX_MANAGED_DOWNLOADS, ManagedDownload, ManagedDownloadRead, ReadClipboardRequest,
-    ReadManagedDownloadRequest, WaitForDownloadRequest, WriteClipboardRequest,
+    MAX_MANAGED_DOWNLOAD_DISK_BYTES, MAX_MANAGED_DOWNLOADS, ManagedDownload, ManagedDownloadRead,
+    ReadClipboardRequest, ReadManagedDownloadRequest, SaveDownloadRequest, SaveDownloadResult,
+    WaitForDownloadRequest, WriteClipboardRequest,
 };
 pub use observation::{
     AccessibleProperty, AccessibleValue, CoordinateSpace, CssPoint, CssRect, CssSize,

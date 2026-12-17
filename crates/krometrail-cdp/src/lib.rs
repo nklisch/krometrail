@@ -27,6 +27,8 @@ pub mod compatibility;
 mod control;
 #[cfg(feature = "cdpkit-transport")]
 pub mod events;
+#[cfg(feature = "cdpkit-transport")]
+mod local_file;
 pub mod transport;
 
 #[cfg(feature = "cdp-spike")]
