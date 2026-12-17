@@ -715,9 +715,12 @@ fn evidence_frame(
 async fn successful_operation_is_immediately_queryable_through_the_same_recording_store() {
     let (_root, store) = recording_store();
     let transport = ScriptedCdp::chrome();
-    let session = build_session(
+    // The first fixture frame is at zero. Keep the interaction on the same
+    // synthetic timeline so runner load cannot move its window past that frame.
+    let session = build_session_with_clock(
         &transport,
         Some(Arc::clone(&store) as Arc<dyn InteractionEvidenceSink>),
+        Some(CountingClock::new(0)),
     )
     .await;
     let status = session.status().await.unwrap();
